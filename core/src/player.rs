@@ -1357,7 +1357,24 @@ impl Player {
                 }
             }
 
-            Self::run_actions(context);
+            // A mouse move or button's clip events and listeners are only queued here: they run with its button
+            // events, after the hover is picked for them (`update_mouse_state`), as in Scaleform GFx. Its
+            // `GFxMovieRoot::Advance` (Dragon Age: Origins, 0x00959590) handles a mouse event by picking the
+            // topmost entity (0x0094E6D0) and making it the mouse's active one (0x00952150), queueing the clip
+            // events on every level (slot +0x84, 0x00966020 -> `OnEvent` 0x00967C90, which only inserts an action,
+            // 0x00955F90), then generating the button events from that same pick (0x0096EF90: Press 0x400,
+            // Release 0x800, ReleaseOutside 0x1000, RollOver 0x2000, RollOut 0x4000, queued the same way); the
+            // queue runs after (0x009569D0). So a clip's `onMouseUp` that hides a list does not turn the press
+            // on one of the list's entries into a release outside it: the entry's `onRelease` still runs, after
+            // the `onMouseUp`. Running the queue here, before the pick, did (DAOParagonEngine #497).
+            if !matches!(
+                event,
+                InputEvent::MouseMove { .. }
+                    | InputEvent::MouseDown { .. }
+                    | InputEvent::MouseUp { .. }
+            ) {
+                Self::run_actions(context);
+            }
         });
 
         // Update mouse state.

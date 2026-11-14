@@ -1,1 +1,5 @@
 num_ticks = 1
+# Flash Player runs a press's onMouseDown before the focus it moves is reported; this fork runs a mouse event's queued
+# clip events after the hover is picked for it, as Scaleform GFx does (player.rs, handle_event), so the focus listener
+# is heard first. When GFx reports a mouse-moved focus to Selection listeners has not been read.
+known_failure = true
