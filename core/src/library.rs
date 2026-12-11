@@ -85,6 +85,12 @@ impl<'gc> Avm2ClassRegistry<'gc> {
         }
         self.class_map.insert(class_def, MovieSymbol(movie, symbol));
     }
+
+    pub fn references_movie(&self, movie: SwfMovie<'gc>) -> bool {
+        self.class_map
+            .values()
+            .any(|MovieSymbol(m, _)| SwfMovie::ptr_eq(m, &movie))
+    }
 }
 
 /// Symbol library for a single given SWF.
@@ -397,6 +403,10 @@ impl<'gc> MovieLibraries<'gc> {
     fn known_movies(&self) -> impl Iterator<Item = SwfMovie<'gc>> {
         self.0.keys().copied()
     }
+
+    fn remove(&mut self, movie: SwfMovie<'gc>) -> bool {
+        self.0.remove(&movie).is_some()
+    }
 }
 
 /// Symbol library for multiple movies.
@@ -456,6 +466,14 @@ impl<'gc> Library<'gc> {
 
     pub fn known_movies(&self) -> impl Iterator<Item = SwfMovie<'gc>> {
         self.movie_libraries.known_movies()
+    }
+
+    pub fn remove_movie(&mut self, movie: SwfMovie<'gc>) -> bool {
+        self.movie_libraries.remove(movie)
+    }
+
+    pub fn avm2_class_registry_references_movie(&self, movie: SwfMovie<'gc>) -> bool {
+        self.avm2_class_registry.references_movie(movie)
     }
 
     /// Returns the default Font implementations behind the built in names (ie `_sans`)

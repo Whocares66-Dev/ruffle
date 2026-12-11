@@ -378,31 +378,50 @@ impl<'gc> MovieClip<'gc> {
         is_root: bool,
         loader_info: Option<LoaderInfoObject<'gc>>,
     ) {
-        let write = Gc::write(context.gc(), self.0);
+        let old_movie = self.movie();
+        let mut stale_movies = Vec::new();
+        if !SwfMovie::ptr_eq(&old_movie, context.root_swf) {
+            stale_movies.push(old_movie);
+        }
+        for child in self.iter_render_list() {
+            collect_subtree_movies(child, *context.root_swf, &mut stale_movies);
+        }
 
-        let movie = movie.unwrap_or_else(|| {
-            let movie_data = SwfMovieData::empty(write.movie().version(), None);
-            SwfMovie::new(context.gc(), movie_data)
-        });
+        let movie = {
+            let write = Gc::write(context.gc(), self.0);
 
-        assert!(
-            write.shared.get().loader_info.is_none(),
-            "Called replace_movie on a clip with LoaderInfo set"
-        );
+            let movie = movie.unwrap_or_else(|| {
+                let movie_data = SwfMovieData::empty(write.movie().version(), None);
+                SwfMovie::new(context.gc(), movie_data)
+            });
 
-        write.base.base.reset_for_movie_load();
-        write.base.base.set_is_root(is_root);
+            assert!(
+                write.shared.get().loader_info.is_none(),
+                "Called replace_movie on a clip with LoaderInfo set"
+            );
 
-        unlock!(write, MovieClipData, cell).borrow_mut().container = ChildContainer::new(&movie);
+            write.base.base.reset_for_movie_load();
+            write.base.base.set_is_root(is_root);
 
-        unlock!(write, MovieClipData, shared).set(Gc::new(
-            context.gc(),
-            MovieClipShared::for_full_movie(movie, loader_info, None),
-        ));
-        write.tag_stream_pos.set(0);
-        write.flags.set(MovieClipFlags::PLAYING);
-        write.current_frame.set(0);
-        write.audio_stream.take();
+            unlock!(write, MovieClipData, cell).borrow_mut().container =
+                ChildContainer::new(&movie);
+
+            unlock!(write, MovieClipData, shared).set(Gc::new(
+                context.gc(),
+                MovieClipShared::for_full_movie(movie, loader_info, None),
+            ));
+            write.tag_stream_pos.set(0);
+            write.flags.set(MovieClipFlags::PLAYING);
+            write.current_frame.set(0);
+            write.audio_stream.take();
+            movie
+        };
+
+        for stale in stale_movies {
+            if !SwfMovie::ptr_eq(&stale, &movie) {
+                prune_unused_movie_library(context, stale, None);
+            }
+        }
     }
 
     pub fn set_initialized(self) {
@@ -2859,6 +2878,7 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
         }
 
         self.set_avm1_removed(true);
+        prune_unused_movie_library(context, self.movie(), Some(self.into()));
     }
 
     fn avm1_text_field_bindings(&self) -> Option<Ref<'_, [Avm1TextFieldBinding<'gc>]>> {
@@ -5080,4 +5100,67 @@ impl ClipEventHandler {
             action_data: SwfSlice::from(movie).to_subslice(swf_action.action_data),
         }
     }
+}
+
+fn collect_subtree_movies<'gc>(
+    root: DisplayObject<'gc>,
+    root_swf: SwfMovie<'gc>,
+    out: &mut Vec<SwfMovie<'gc>>,
+) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let movie = node.movie();
+        if !SwfMovie::ptr_eq(&movie, &root_swf)
+            && !out
+                .iter()
+                .any(|existing| SwfMovie::ptr_eq(existing, &movie))
+        {
+            out.push(movie);
+        }
+        if let Some(container) = node.as_container() {
+            stack.extend(container.iter_render_list());
+        }
+    }
+}
+
+fn display_tree_references_movie<'gc>(
+    stage: DisplayObject<'gc>,
+    target: SwfMovie<'gc>,
+    skip_subtree: Option<DisplayObject<'gc>>,
+) -> bool {
+    let mut stack = vec![stage];
+    while let Some(node) = stack.pop() {
+        if let Some(skip) = skip_subtree
+            && DisplayObject::ptr_eq(node, skip)
+        {
+            continue;
+        }
+        if SwfMovie::ptr_eq(&node.movie(), &target) {
+            return true;
+        }
+        if let Some(container) = node.as_container() {
+            stack.extend(container.iter_render_list());
+        }
+    }
+    false
+}
+
+fn prune_unused_movie_library<'gc>(
+    context: &mut UpdateContext<'gc>,
+    movie: SwfMovie<'gc>,
+    skip_subtree: Option<DisplayObject<'gc>>,
+) {
+    if SwfMovie::ptr_eq(&movie, context.root_swf) {
+        return;
+    }
+    if context.library.library_for_movie(movie).is_none() {
+        return;
+    }
+    if context.load_manager.references_movie(movie)
+        || context.library.avm2_class_registry_references_movie(movie)
+        || display_tree_references_movie(context.stage.into(), movie, skip_subtree)
+    {
+        return;
+    }
+    context.library.remove_movie(movie);
 }

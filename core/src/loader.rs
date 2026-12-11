@@ -270,6 +270,18 @@ impl<'gc> LoadManager<'gc> {
             .any(|loader| DisplayObject::ptr_eq(loader.target_clip, clip))
     }
 
+    /// Returns whether any active loader still references `movie`.
+    pub fn references_movie(&self, movie: SwfMovie<'gc>) -> bool {
+        self.0.values().any(|loader| {
+            loader.movie.is_some_and(|m| SwfMovie::ptr_eq(&m, &movie))
+                || matches!(
+                    loader.vm_data,
+                    MovieLoaderVMData::Avm2 { loader_info, .. }
+                        if SwfMovie::ptr_eq(&loader_info.loader_stream().movie(), &movie)
+                )
+        })
+    }
+
     /// Checks if the target clip on the given handle's loader
     /// has been `avm1_removed()`. If so, it will set the `loader_status`
     /// to `Failed` and return `true`.
