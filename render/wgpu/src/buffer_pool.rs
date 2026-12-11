@@ -6,7 +6,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, Weak};
 
 type PoolInner<T> = Mutex<Vec<T>>;
-type Constructor<Type, Description> = Box<dyn Fn(&Descriptors, &Description) -> Type>;
+type Constructor<Type, Description> = Box<dyn Fn(&Descriptors, &Description) -> Type + Send + Sync>;
 
 #[derive(Debug, Default)]
 pub struct TexturePool {
@@ -80,6 +80,13 @@ impl TexturePool {
                 ))
             })
             .clone()
+    }
+
+    pub fn retain_size(&mut self, width: u32, height: u32) {
+        self.pools
+            .retain(|key, _| key.size.width == width && key.size.height == height);
+        self.globals_cache
+            .retain(|key, _| key.viewport_width == width && key.viewport_height == height);
     }
 }
 

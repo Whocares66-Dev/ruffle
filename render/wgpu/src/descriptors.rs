@@ -1,4 +1,5 @@
 use crate::buffer_builder::BufferBuilder;
+use crate::buffer_pool::TexturePool;
 use crate::filters::{FilterVertex, Filters};
 use crate::layouts::BindLayouts;
 use crate::shaders::Shaders;
@@ -24,6 +25,7 @@ pub struct Descriptors {
     pub shaders: Shaders,
     pipelines: Mutex<FnvHashMap<(u32, wgpu::TextureFormat), Arc<Pipelines>>>,
     pub filters: Filters,
+    pub(crate) texture_pool: Mutex<TexturePool>,
 }
 
 impl Debug for Descriptors {
@@ -61,7 +63,15 @@ impl Descriptors {
             shaders,
             pipelines: Default::default(),
             filters,
+            texture_pool: Mutex::new(TexturePool::new()),
         }
+    }
+
+    pub(crate) fn retain_texture_pool_size(&self, width: u32, height: u32) {
+        self.texture_pool
+            .lock()
+            .expect("Texture pool should not be already locked")
+            .retain_size(width, height);
     }
 
     pub fn copy_pipeline(

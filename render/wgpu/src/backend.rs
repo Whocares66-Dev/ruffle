@@ -78,7 +78,6 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     // This is currently unused - we just store it to report in
     // `get_viewport_dimensions`
     viewport_scale_factor: f64,
-    texture_pool: TexturePool,
     offscreen_texture_pool: TexturePool,
     pub(crate) offscreen_buffer_pool: Arc<BufferPool<wgpu::Buffer, BufferDimensions>>,
     chunk_buffers: ChunkBuffers,
@@ -281,7 +280,6 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             meshes: Vec::new(),
             shape_tessellator: ShapeTessellator::new(),
             viewport_scale_factor: 1.0,
-            texture_pool: TexturePool::new(),
             offscreen_texture_pool: TexturePool::new(),
             offscreen_buffer_pool: Arc::new(offscreen_buffer_pool),
             chunk_buffers,
@@ -494,6 +492,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             ),
             1,
         );
+        let old_size = self.surface.size();
         self.target.resize(&self.descriptors.device, width, height);
 
         self.surface = Surface::new(
@@ -505,7 +504,9 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         );
 
         self.viewport_scale_factor = dimensions.scale_factor;
-        self.texture_pool = TexturePool::new();
+        if old_size.width != width || old_size.height != height {
+            self.descriptors.retain_texture_pool_size(width, height);
+        }
     }
 
     fn create_context3d(
@@ -722,20 +723,27 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                 a: f64::from(clear.a) / 255.0,
             }),
         };
-        self.surface.draw_commands_and_copy_to(
-            frame_output.view(),
-            mode,
-            &self.descriptors,
-            &mut self.active_frame.staging_belt,
-            &mut self.chunk_buffers,
-            &mut self
-                .profiler
-                .scope("Frame commands", &mut self.active_frame.command_encoder),
-            &self.meshes,
-            commands,
-            LayerRef::None,
-            &mut self.texture_pool,
-        );
+        {
+            let mut texture_pool = self
+                .descriptors
+                .texture_pool
+                .lock()
+                .expect("Texture pool should not be already locked");
+            self.surface.draw_commands_and_copy_to(
+                frame_output.view(),
+                mode,
+                &self.descriptors,
+                &mut self.active_frame.staging_belt,
+                &mut self.chunk_buffers,
+                &mut self
+                    .profiler
+                    .scope("Frame commands", &mut self.active_frame.command_encoder),
+                &self.meshes,
+                commands,
+                LayerRef::None,
+                &mut texture_pool,
+            );
+        }
         self.profiler
             .resolve_queries(&mut self.active_frame.command_encoder);
         self.active_frame.staging_belt.finish();
