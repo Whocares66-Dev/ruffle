@@ -13,7 +13,6 @@ use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
 use crate::surface::buffers::ChunkBuffers;
 pub use crate::surface::commands::LayerRef;
 use crate::surface::commands::chunk_blends;
-use crate::utils::run_copy_pipeline;
 use crate::utils::supported_sample_count;
 use crate::{Descriptors, Pipelines};
 use chunk::{Chunk, CommandRenderer};
@@ -71,6 +70,7 @@ impl Surface {
     pub fn draw_commands_and_copy_to<'encoder, 'global: 'encoder>(
         &self,
         frame_view: &wgpu::TextureView,
+        region: Option<ruffle_render::bitmap::PixelRegion>,
         render_target_mode: RenderTargetMode,
         descriptors: &'global Descriptors,
         staging_belt: &'global mut wgpu::util::StagingBelt,
@@ -81,7 +81,16 @@ impl Surface {
         layer: LayerRef<'encoder>,
         texture_pool: &'global mut TexturePool,
     ) {
-        let target = self.draw_commands(
+        let cropped = region.map(|r| Self {
+            size: wgpu::Extent3d {
+                width: r.width(),
+                height: r.height(),
+                ..self.size
+            },
+            pipelines: self.pipelines.clone(),
+            ..*self
+        });
+        let target = cropped.as_ref().unwrap_or(self).draw_commands(
             render_target_mode,
             descriptors,
             meshes,
@@ -93,10 +102,11 @@ impl Surface {
             texture_pool,
         );
 
-        run_copy_pipeline(
+        crate::utils::copy_into_region(
             descriptors,
             self.format,
             frame_view,
+            region,
             target.color_view(),
             1,
             draw_encoder,

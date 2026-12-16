@@ -320,7 +320,11 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             ));
         }
 
+        let mut bounds = crate::crop::Bounds::EMPTY;
         for draw in lyon_mesh.draws {
+            for v in &draw.vertices {
+                bounds.include(v.x, v.y);
+            }
             let draw_id = draws.len();
             if let Some(draw) = PendingDraw::new(
                 self,
@@ -358,6 +362,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             .collect();
 
         Mesh {
+            bounds,
             draws,
             vertex_buffer,
             index_buffer,
@@ -723,6 +728,16 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                 a: f64::from(clear.a) / 255.0,
             }),
         };
+        // The last frame's fingerprint and command list stay in stage coordinates.
+        // Only a transparent kept picture is independent of its backdrop.
+        let mut commands = commands;
+        let region = if matches!(&mode, RenderTargetMode::FreshWithColor(color) if *color == wgpu::Color::TRANSPARENT)
+            && self.target.keeps_frame()
+        {
+            crate::crop::crop(&mut commands, self.surface.size())
+        } else {
+            None
+        };
         {
             let mut texture_pool = self
                 .descriptors
@@ -731,6 +746,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                 .expect("Texture pool should not be already locked");
             self.surface.draw_commands_and_copy_to(
                 frame_output.view(),
+                region,
                 mode,
                 &self.descriptors,
                 &mut self.active_frame.staging_belt,
@@ -907,6 +923,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         );
         surface.draw_commands_and_copy_to(
             frame_output.view(),
+            None,
             RenderTargetMode::FreshWithTexture(target.get_texture()),
             &self.descriptors,
             &mut self.active_frame.staging_belt,

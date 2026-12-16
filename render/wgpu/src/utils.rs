@@ -203,6 +203,27 @@ pub fn run_copy_pipeline(
     sample_count: u32,
     encoder: &mut CommandEncoder,
 ) {
+    copy_into_region(
+        descriptors,
+        format,
+        frame_view,
+        None,
+        input,
+        sample_count,
+        encoder,
+    );
+}
+
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn copy_into_region(
+    descriptors: &Descriptors,
+    format: wgpu::TextureFormat,
+    frame_view: &wgpu::TextureView,
+    region: Option<ruffle_render::bitmap::PixelRegion>,
+    input: &wgpu::TextureView,
+    sample_count: u32,
+    encoder: &mut CommandEncoder,
+) {
     let copy_bind_group = descriptors
         .device
         .create_bind_group(&wgpu::BindGroupDescriptor {
@@ -224,8 +245,7 @@ pub fn run_copy_pipeline(
 
     let pipeline = descriptors.copy_pipeline(format, sample_count);
 
-    // We overwrite the pixels in the target texture (no blending at all),
-    // so this doesn't matter.
+    // Clear the entire destination, including any pixels left behind by a moving region.
     let load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -242,6 +262,16 @@ pub fn run_copy_pipeline(
         ..Default::default()
     });
 
+    if let Some(r) = region {
+        render_pass.set_viewport(
+            r.x_min as f32,
+            r.y_min as f32,
+            r.width() as f32,
+            r.height() as f32,
+            0.,
+            1.,
+        );
+    }
     render_pass.set_pipeline(&pipeline);
     render_pass.set_bind_group(2, &copy_bind_group, &[]);
 
