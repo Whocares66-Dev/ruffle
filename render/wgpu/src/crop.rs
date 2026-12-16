@@ -52,9 +52,9 @@ impl Bounds {
         };
         let (x, width) = axis(self.min[0], self.max[0], w);
         let (y, height) = axis(self.min[1], self.max[1], h);
-        // Pool just three sizes across players: a thin strip, a compact panel
+        // Pool just three sizes across players: a narrow panel, a thin strip
         // and a wider band. No texture allocation per distinct content size.
-        let (cw, ch) = [(w, h / 8), (w / 2, h / 2), (w, h / 2)]
+        let (cw, ch) = [(w / 6, h / 2), (w, h / 8), (w, h / 2)]
             .into_iter()
             .find(|&(cw, ch)| cw > 0 && ch > 0 && width <= cw && height <= ch)?;
         Some(PixelRegion::for_region(
