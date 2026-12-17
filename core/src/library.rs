@@ -440,6 +440,10 @@ pub struct Library<'gc> {
     /// A list of the symbols associated with specific AVM2 constructor
     /// prototypes.
     avm2_class_registry: Avm2ClassRegistry<'gc>,
+
+    /// The pictures the host gives the bitmaps of a movie loaded from a URL (see [`Library::set_url_bitmap`]).
+    #[collect(require_static)]
+    url_bitmaps: FnvHashMap<String, BitmapHandle>,
 }
 
 impl<'gc> Library<'gc> {
@@ -453,7 +457,21 @@ impl<'gc> Library<'gc> {
             default_font_names: Default::default(),
             default_font_cache: Default::default(),
             avm2_class_registry: Default::default(),
+            url_bitmaps: Default::default(),
         }
+    }
+
+    /// Gives every bitmap a movie loaded from `url` defines the picture `handle` in place of its own, as a Scaleform
+    /// host maps an image URL (`img://name`) to a texture it draws into itself: the movie shows whatever the host draws
+    /// there, and a host that draws again needs no reload. Only for movies loaded after the call. The URL is taken up to
+    /// its query, which Scaleform's image loaders use for size hints (`?Width=..&Height=..`).
+    pub fn set_url_bitmap(&mut self, url: &str, handle: BitmapHandle) {
+        self.url_bitmaps.insert(url_path(url).to_owned(), handle);
+    }
+
+    /// The picture the host gave `url`, up to its query ([`Library::set_url_bitmap`]), if any.
+    pub fn url_bitmap(&self, url: &str) -> Option<&BitmapHandle> {
+        self.url_bitmaps.get(url_path(url))
     }
 
     pub fn library_for_movie(&self, movie: SwfMovie<'gc>) -> Option<&MovieLibrary<'gc>> {
@@ -849,5 +867,38 @@ impl<'gc> FontMap<'gc> {
 
     pub fn iter_all(&self) -> impl Iterator<Item = Font<'gc>> {
         self.0.values().copied()
+    }
+}
+
+/// A URL up to its query.
+fn url_path(url: &str) -> &str {
+    url.split_once('?').map_or(url, |(path, _)| path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruffle_render::backend::ViewportDimensions;
+    use ruffle_render::backend::null::NullRenderer;
+    use ruffle_render::bitmap::{Bitmap, BitmapFormat};
+
+    #[test]
+    fn a_url_bitmap_is_found_by_the_url_up_to_its_query() {
+        let mut library = Library::empty();
+        let mut renderer = NullRenderer::new(ViewportDimensions {
+            width: 1,
+            height: 1,
+            scale_factor: 1.0,
+        });
+        let handle = renderer
+            .register_bitmap(Bitmap::new(1, 1, BitmapFormat::Rgba, vec![0; 4]))
+            .unwrap();
+        library.set_url_bitmap("img://portrait_a0?Width=64", handle.clone());
+        assert_eq!(library.url_bitmap("img://portrait_a0"), Some(&handle));
+        assert_eq!(
+            library.url_bitmap("img://portrait_a0?Width=64&Height=64"),
+            Some(&handle)
+        );
+        assert_eq!(library.url_bitmap("img://portrait_a1"), None);
     }
 }

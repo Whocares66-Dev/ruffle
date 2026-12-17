@@ -3537,20 +3537,31 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         version: u8,
     ) -> Result<(), Error> {
         let define_bits_lossless = reader.read_define_bits_lossless(version)?;
-        let bitmap = Gc::new(
-            context.gc(),
-            BitmapCharacter::new(CompressedBitmap::Lossless(DefineBitsLossless {
-                id: define_bits_lossless.id,
-                format: define_bits_lossless.format,
-                width: define_bits_lossless.width,
-                height: define_bits_lossless.height,
-                version: define_bits_lossless.version,
-                data: self.swf_data.to_subslice(define_bits_lossless.data),
-            })),
-        );
-        self.library_mut(context)
-            .register_character(define_bits_lossless.id, Character::Bitmap(bitmap));
+        let bitmap = BitmapCharacter::new(CompressedBitmap::Lossless(DefineBitsLossless {
+            id: define_bits_lossless.id,
+            format: define_bits_lossless.format,
+            width: define_bits_lossless.width,
+            height: define_bits_lossless.height,
+            version: define_bits_lossless.version,
+            data: self.swf_data.to_subslice(define_bits_lossless.data),
+        }));
+        self.register_bitmap(context, define_bits_lossless.id, bitmap);
         Ok(())
+    }
+
+    /// Registers a bitmap this movie defines, given the picture the host gave the movie's URL (see
+    /// [`crate::library::Library::set_url_bitmap`]) in place of its own.
+    fn register_bitmap(
+        &self,
+        context: &mut UpdateContext<'gc>,
+        id: CharacterId,
+        bitmap: BitmapCharacter<'gc>,
+    ) {
+        if let Some(handle) = context.library.url_bitmap(self.movie().url()) {
+            bitmap.set_handle(handle.clone());
+        }
+        let bitmap = Character::Bitmap(Gc::new(context.gc(), bitmap));
+        self.library_mut(context).register_character(id, bitmap);
     }
 
     #[inline]
@@ -3660,13 +3671,11 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         context: &mut UpdateContext<'gc>,
         reader: &mut SwfStream<'a>,
     ) -> Result<(), Error> {
-        let mc = context.gc();
-        let library = self.library_mut(context);
         let (id, jpeg_data) = reader.read_define_bits()?;
         let jpeg_data = self.swf_data.to_subslice(jpeg_data);
-        let compressed = CompressedBitmap::from_jpeg(jpeg_data, None, library.jpeg_tables())?;
-        let bitmap = Character::Bitmap(Gc::new(mc, BitmapCharacter::new(compressed)));
-        library.register_character(id, bitmap);
+        let compressed =
+            CompressedBitmap::from_jpeg(jpeg_data, None, self.library_mut(context).jpeg_tables())?;
+        self.register_bitmap(context, id, BitmapCharacter::new(compressed));
         Ok(())
     }
 
@@ -3679,9 +3688,7 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         let (id, jpeg_data) = reader.read_define_bits_jpeg_2()?;
         let jpeg_data = self.swf_data.to_subslice(jpeg_data);
         let compressed = CompressedBitmap::from_jpeg(jpeg_data, None, None)?;
-        let mc = context.gc();
-        let bitmap = Character::Bitmap(Gc::new(mc, BitmapCharacter::new(compressed)));
-        self.library_mut(context).register_character(id, bitmap);
+        self.register_bitmap(context, id, BitmapCharacter::new(compressed));
         Ok(())
     }
 
@@ -3696,10 +3703,7 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         let jpeg_data = self.swf_data.to_subslice(jpeg.data);
         let alpha_data = self.swf_data.to_subslice(jpeg.alpha_data);
         let compressed = CompressedBitmap::from_jpeg(jpeg_data, Some(alpha_data), None)?;
-        let mc = context.gc();
-        let bitmap = Character::Bitmap(Gc::new(mc, BitmapCharacter::new(compressed)));
-        self.library_mut(context)
-            .register_character(jpeg.id, bitmap);
+        self.register_bitmap(context, jpeg.id, BitmapCharacter::new(compressed));
         Ok(())
     }
 

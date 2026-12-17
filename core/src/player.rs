@@ -2592,6 +2592,16 @@ impl Player {
         });
     }
 
+    /// Gives the bitmaps of every movie loaded from `url` after this call the picture `handle` in place of their own
+    /// (see [`crate::library::Library::set_url_bitmap`]).
+    pub fn set_url_bitmap_handle(
+        &mut self,
+        url: &str,
+        handle: ruffle_render::bitmap::BitmapHandle,
+    ) {
+        self.mutate_with_update_context(|context| context.library.set_url_bitmap(url, handle));
+    }
+
     /// Gives the root movie's bitmap exported as `name` the picture `handle` in place of its own (see
     /// [`crate::character::BitmapCharacter::set_handle`]): false when the movie has no bitmap of that name, or it has
     /// been drawn already.
