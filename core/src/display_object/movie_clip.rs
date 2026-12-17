@@ -2075,6 +2075,17 @@ impl<'gc> MovieClip<'gc> {
                 }
             }
 
+            // The variables the host keeps for a clip made at this path, set as the init object's are, before the
+            // clip's constructor and events (see `UiBackend::avm1_clip_variables`).
+            if activation.context.ui.has_avm1_clip_variables() {
+                let path = self.path().to_utf8_lossy().into_owned();
+                for (name, value) in activation.context.ui.avm1_clip_variables(&path) {
+                    let value = value.into_avm1(&mut activation);
+                    let name = AvmString::new_utf8(activation.gc(), name);
+                    let _ = object.set(name, value, &mut activation);
+                }
+            }
+
             // If we are running within the AVM, this must be an immediate action.
             // If we are not, then this must be queued to be ran first-thing.
             // Note that the default `MovieClip` constructor is never run, unlike user-defined classes.

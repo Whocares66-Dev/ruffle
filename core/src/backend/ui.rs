@@ -111,6 +111,20 @@ pub trait UiBackend: Any {
     /// Changes the mouse cursor image.
     fn set_mouse_cursor(&mut self, cursor: MouseCursor);
 
+    /// Whether the host keeps variables for AVM1 clips not made yet ([`UiBackend::avm1_clip_variables`]): only then is
+    /// a new clip's path asked for.
+    fn has_avm1_clip_variables(&self) -> bool {
+        false
+    }
+
+    /// The variables the host keeps for an AVM1 clip made at `path` (its target path, `_level0.a.b`), which the clip
+    /// is given as it is made, before its constructor and its events run: as a Scaleform host's movie root gives a
+    /// new clip the variables set for its path with `SetVariable`'s pending or permanent type
+    /// (`GFxMovieRoot::ResolveStickyVariables`).
+    fn avm1_clip_variables(&mut self, _path: &str) -> Vec<(String, crate::external::Value)> {
+        Vec::new()
+    }
+
     /// Get the clipboard content
     fn clipboard_content(&mut self) -> String;
 
