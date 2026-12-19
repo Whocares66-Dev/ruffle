@@ -247,6 +247,10 @@ pub struct UpdateContext<'gc> {
     // Movie clips whose frame scripts were registered during frame script phase
     // requires a separate clean-up pass when running frame-scripts instead of executing them in place
     pub frame_script_cleanup_queue: VecDeque<MovieClip<'gc>>,
+
+    /// When enabled (Scaleform GFx hosts), `Value::into_avm1` preserves empty and whitespace-only
+    /// strings in SWF < 9 instead of coercing them to `"null"` like Flash Player 8's browser bridge.
+    pub preserve_empty_external_strings: bool,
 }
 
 impl<'gc> HasStringContext<'gc> for UpdateContext<'gc> {

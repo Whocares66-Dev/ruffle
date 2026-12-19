@@ -161,7 +161,10 @@ impl Value {
             Value::Bool(value) => Avm1Value::Bool(value),
             Value::Number(value) => Avm1Value::Number(value),
             Value::String(value) => {
-                let value = if activation.swf_version() < 9 && value.trim().is_empty() {
+                let value = if !activation.context.preserve_empty_external_strings
+                    && activation.swf_version() < 9
+                    && value.trim().is_empty()
+                {
                     Cow::Borrowed("null")
                 } else {
                     Cow::Owned(value)

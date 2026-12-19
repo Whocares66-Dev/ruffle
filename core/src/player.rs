@@ -426,6 +426,10 @@ pub struct Player {
     /// The value of "allowNetworking" param
     allow_networking: NetworkingAccessMode,
 
+    /// Whether to skip Flash Player 8's empty/whitespace string -> `"null"` coercion in
+    /// `ExternalInterface` and sticky AVM1 clip variables (Scaleform GFx compatibility).
+    preserve_empty_external_strings: bool,
+
     /// Any compatibility rules to apply for this movie.
     compatibility_rules: CompatibilityRules,
 
@@ -2388,6 +2392,7 @@ impl Player {
                 post_frame_callbacks,
                 notification_sender: this.notification_sender.as_ref(),
                 frame_script_cleanup_queue: VecDeque::new(),
+                preserve_empty_external_strings: this.preserve_empty_external_strings,
             };
 
             let prev_frame_rate = *update_context.frame_rate;
@@ -2709,6 +2714,7 @@ pub struct PlayerBuilder {
     load_behavior: LoadBehavior,
     spoofed_url: Option<String>,
     allow_networking: NetworkingAccessMode,
+    preserve_empty_external_strings: bool,
     compatibility_rules: CompatibilityRules,
     gamepad_button_mapping: HashMap<GamepadButton, KeyCode>,
     player_version: Option<u8>,
@@ -2769,6 +2775,7 @@ impl PlayerBuilder {
             load_behavior: LoadBehavior::Streaming,
             spoofed_url: None,
             allow_networking: NetworkingAccessMode::All,
+            preserve_empty_external_strings: false,
             compatibility_rules: CompatibilityRules::default(),
             gamepad_button_mapping: HashMap::new(),
             player_version: None,
@@ -2950,6 +2957,14 @@ impl PlayerBuilder {
 
     pub fn with_allow_networking(mut self, allow_networking: NetworkingAccessMode) -> Self {
         self.allow_networking = allow_networking;
+        self
+    }
+
+    /// Preserves empty and whitespace-only strings when marshalling external `Value::String`
+    /// into AVM1 for SWF < 9 (Scaleform GFx passes `""` as `""` rather than Flash Player 8's
+    /// `"null"`).
+    pub fn with_preserve_empty_external_strings(mut self, preserve: bool) -> Self {
+        self.preserve_empty_external_strings = preserve;
         self
     }
 
@@ -3199,6 +3214,7 @@ impl PlayerBuilder {
                 load_behavior: self.load_behavior,
                 spoofed_url: self.spoofed_url.clone(),
                 allow_networking: self.allow_networking,
+                preserve_empty_external_strings: self.preserve_empty_external_strings,
                 compatibility_rules: self.compatibility_rules.clone(),
                 stub_tracker: StubCollection::new(),
                 notification_sender: self.notification_sender,
