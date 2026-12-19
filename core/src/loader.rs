@@ -380,13 +380,8 @@ impl<'gc> LoadManager<'gc> {
                 ..
             })
         ) {
-            let _ = MovieLoader::preload_tick(
-                handle,
-                context,
-                &mut ExecutionLimit::none(),
-                200,
-                false,
-            );
+            let _ =
+                MovieLoader::preload_tick(handle, context, &mut ExecutionLimit::none(), 200, false);
         }
         if let Some(mc) = target_clip.as_movie_clip() {
             mc.base().set_skip_next_enter_frame(false);

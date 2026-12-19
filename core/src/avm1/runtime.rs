@@ -509,8 +509,11 @@ impl<'gc> Avm1<'gc> {
         // Scaleform GFx's `_global.noInvisibleAdvance`: while it is true, a clip that is not visible, or is under one that is
         // not, does not advance (its frames and its enterFrame wait until it is shown).
         let no_invisible_advance = context.stage.root_clip().is_some_and(|root| {
-            let mut activation =
-                Activation::from_nothing(context, ActivationIdentifier::root("[noInvisibleAdvance]"), root);
+            let mut activation = Activation::from_nothing(
+                context,
+                ActivationIdentifier::root("[noInvisibleAdvance]"),
+                root,
+            );
             let name = AvmString::new_utf8(activation.gc(), "noInvisibleAdvance");
             let version = activation.swf_version();
             activation

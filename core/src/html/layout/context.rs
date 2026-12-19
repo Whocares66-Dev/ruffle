@@ -60,7 +60,10 @@ fn bitmap_for_image<'gc>(
     {
         return library.get_or_load_html_image(&utf8, ui, renderer, mc);
     }
-    match library.library_for_movie(movie)?.character_by_export_name(name)? {
+    match library
+        .library_for_movie(movie)?
+        .character_by_export_name(name)?
+    {
         (_, Character::Bitmap(bitmap)) => Some(bitmap),
         _ => None,
     }

@@ -720,8 +720,8 @@ impl Player {
     /// without moving the mouse or executing ActionScript.
     pub fn hit_test_stage(&mut self, viewport_x: f64, viewport_y: f64) -> bool {
         self.mutate_with_update_context(|context| {
-            let point = context.stage.inverse_view_matrix()
-                * Point::from_pixels(viewport_x, viewport_y);
+            let point =
+                context.stage.inverse_view_matrix() * Point::from_pixels(viewport_x, viewport_y);
             crate::display_object::scaleform_hit_test(context, point)
         })
     }
@@ -1309,7 +1309,9 @@ impl Player {
                         *context.mouse_position,
                         true,
                     )
-                    .map(|e| Value::String(AvmString::new(context.gc(), e.as_displayobject().path())))
+                    .map(|e| {
+                        Value::String(AvmString::new(context.gc(), e.as_displayobject().path()))
+                    })
                     .unwrap_or(Value::Null);
                     (
                         None,
@@ -2675,7 +2677,11 @@ impl Player {
     /// Gives the root movie's bitmap exported as `name` the picture `handle` in place of its own (see
     /// [`crate::character::BitmapCharacter::set_handle`]): false when the movie has no bitmap of that name, or it has
     /// been drawn already.
-    pub fn set_bitmap_handle(&mut self, name: &str, handle: ruffle_render::bitmap::BitmapHandle) -> bool {
+    pub fn set_bitmap_handle(
+        &mut self,
+        name: &str,
+        handle: ruffle_render::bitmap::BitmapHandle,
+    ) -> bool {
         self.mutate_with_update_context(|context| {
             let movie = *context.root_swf;
             let Some(library) = context.library.library_for_movie(movie) else {
@@ -3669,11 +3675,8 @@ mod scaleform_parity_tests {
             p.run_frame();
             p.mutate_with_update_context(|ctx| {
                 let root = ctx.stage.root_clip().unwrap();
-                let mut act = Activation::from_nothing(
-                    ctx,
-                    ActivationIdentifier::root("[test]"),
-                    root,
-                );
+                let mut act =
+                    Activation::from_nothing(ctx, ActivationIdentifier::root("[test]"), root);
                 let v = ExternalValue::String(String::new()).into_avm1(&mut act);
                 v.coerce_to_string(&mut act).unwrap().to_string()
             })
@@ -3726,10 +3729,15 @@ mod scaleform_parity_tests {
         // Setting hitTestDisable on `top` lets picking pass straight through to `bottom`.
         p.mutate_with_update_context(|ctx| {
             let root = ctx.stage.root_clip().unwrap().as_movie_clip().unwrap();
-            let top = root.child_by_name(crate::string::WStr::from_units(b"top"), false).unwrap();
+            let top = root
+                .child_by_name(crate::string::WStr::from_units(b"top"), false)
+                .unwrap();
             top.set_hit_test_disable(true);
         });
-        assert_eq!(p.top_most_entity_path(true).as_deref(), Some("_level0.bottom"));
+        assert_eq!(
+            p.top_most_entity_path(true).as_deref(),
+            Some("_level0.bottom")
+        );
         assert_eq!(p.top_most_entity_target(true).as_deref(), Some("/bottom"));
         assert!(p.hit_test_stage(25.0, 25.0));
 
@@ -3849,7 +3857,10 @@ mod scaleform_parity_tests {
             ) -> Vec<FontQuery> {
                 self.inner.sort_device_fonts(q, r)
             }
-            fn display_file_open_dialog(&mut self, f: Vec<FileFilter>) -> Option<DialogResultFuture> {
+            fn display_file_open_dialog(
+                &mut self,
+                f: Vec<FileFilter>,
+            ) -> Option<DialogResultFuture> {
                 self.inner.display_file_open_dialog(f)
             }
             fn display_file_open_dialog_multiple(
@@ -3873,7 +3884,11 @@ mod scaleform_parity_tests {
             }
         }
 
-        let child_swf = build_swf(32, 24, &[rect_shape(1, 32, 24), place(1, 1, None), Tag::ShowFrame]);
+        let child_swf = build_swf(
+            32,
+            24,
+            &[rect_shape(1, 32, 24), place(1, 1, None), Tag::ShowFrame],
+        );
         // _root.createEmptyMovieClip("holder", 1); _root.holder.loadMovie("img://icon.dds");
         // _root.loaded_w = _root.holder._width; _root.loaded_h = _root.holder._height;
         let s = |t: &'static str| AvmValue::Str(SwfStr::from_utf8_str(t));

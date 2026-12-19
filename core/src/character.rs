@@ -118,7 +118,10 @@ pub enum CompressedBitmap {
     },
     Lossless(DefineBitsLossless<SwfSlice>),
     /// A bitmap already registered with the renderer by the host (no compressed SWF tag payload).
-    Host { width: u32, height: u32 },
+    Host {
+        width: u32,
+        height: u32,
+    },
 }
 
 impl CompressedBitmap {

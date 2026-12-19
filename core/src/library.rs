@@ -499,7 +499,10 @@ impl<'gc> Library<'gc> {
                 .0
                 .size()
                 .or_else(|| ui.load_html_image(url).map(|b| (b.width(), b.height())))?;
-            let character = Gc::new(mc, BitmapCharacter::from_handle(width, height, bound.clone()));
+            let character = Gc::new(
+                mc,
+                BitmapCharacter::from_handle(width, height, bound.clone()),
+            );
             self.html_images.insert(url.to_owned(), character);
             return Some(character);
         }
@@ -1000,7 +1003,10 @@ mod tests {
             ) -> Vec<FontQuery> {
                 self.inner.sort_device_fonts(q, r)
             }
-            fn display_file_open_dialog(&mut self, f: Vec<FileFilter>) -> Option<DialogResultFuture> {
+            fn display_file_open_dialog(
+                &mut self,
+                f: Vec<FileFilter>,
+            ) -> Option<DialogResultFuture> {
                 self.inner.display_file_open_dialog(f)
             }
             fn display_file_open_dialog_multiple(
@@ -1050,7 +1056,11 @@ mod tests {
                 .get_or_load_html_image("img://icon.dds", &ui, &mut renderer, mc)
                 .expect("should return cached");
             assert_eq!(b2.compressed().size().width, 4);
-            assert_eq!(ui.loads.get(), 1, "cached lookup must not re-invoke UiBackend");
+            assert_eq!(
+                ui.loads.get(),
+                1,
+                "cached lookup must not re-invoke UiBackend"
+            );
 
             // Binding a live URL bitmap invalidates the HTML image cache for that URL path.
             lib.set_url_bitmap("img://icon.dds", live.clone());
@@ -1058,7 +1068,11 @@ mod tests {
                 .get_or_load_html_image("img://icon.dds?Width=16", &ui, &mut renderer, mc)
                 .expect("should resolve live url_bitmap");
             assert_eq!(b3.compressed().size().width, 8);
-            assert_eq!(ui.loads.get(), 1, "live url_bitmap bypasses load_html_image");
+            assert_eq!(
+                ui.loads.get(),
+                1,
+                "live url_bitmap bypasses load_html_image"
+            );
         });
     }
 }
