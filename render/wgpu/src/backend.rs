@@ -83,12 +83,11 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     chunk_buffers: ChunkBuffers,
     active_frame: ActiveFrame,
     profiler: GpuProfiler,
-    /// The last frame's commands and their fingerprint, to tell a frame that draws what the last did.
-    last_frame: Option<(u64, CommandList)>,
-    /// A bitmap was drawn into since the last frame (`update_texture`), or the host gave the backend a texture it
-    /// draws into itself (`register_texture`): the commands naming it do not say what it holds.
+    /// The last frame's clear colour, commands and their fingerprint, to tell a frame that draws what the last did.
+    last_frame: Option<(u64, Color, CommandList)>,
+    /// A bitmap or host-owned texture changed since the last drawn frame (`update_texture`, `register_texture`,
+    /// or [`Self::mark_bitmaps_changed`]): the commands naming the handle do not say what pixels it holds.
     bitmaps_changed: Cell<bool>,
-    host_textures: Cell<bool>,
 }
 
 impl WgpuRenderBackend<SwapChainTarget> {
@@ -287,7 +286,6 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             profiler,
             last_frame: None,
             bitmaps_changed: Cell::new(false),
-            host_textures: Cell::new(false),
         })
     }
 
@@ -417,7 +415,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
     /// as stored (its default view), so an `Rgba8Unorm` texture holding premultiplied colour, as the bitmaps
     /// [`RenderBackend::register_bitmap`] makes are.
     pub fn register_texture(&self, texture: wgpu::Texture) -> BitmapHandle {
-        self.host_textures.set(true);
+        self.bitmaps_changed.set(true);
         BitmapHandle(Arc::new(Texture {
             view: texture.create_view(&Default::default()),
             texture,
@@ -427,6 +425,12 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             clamped_nearest: Default::default(),
             copy_count: Cell::new(0),
         }))
+    }
+
+    /// Marks host-owned textures bound via [`Self::register_texture`] as having new pixel contents so the next
+    /// [`RenderBackend::submit_frame`] redraws even when the frame's [`CommandList`] fingerprint is unchanged.
+    pub fn mark_bitmaps_changed(&self) {
+        self.bitmaps_changed.set(true);
     }
 
     pub fn make_queue_sync_handle(
@@ -510,6 +514,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         );
 
         self.viewport_scale_factor = dimensions.scale_factor;
+        self.last_frame = None;
         if old_size.width != width || old_size.height != height {
             self.descriptors.retain_texture_pool_size(width, height);
         }
@@ -614,12 +619,12 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         let fingerprint = commands.fingerprint();
         let changed = !cache_entries.is_empty()
             || self.bitmaps_changed.take()
-            || self.host_textures.get()
             || fingerprint.is_none()
-            || self.last_frame.as_ref().map(|(f, _)| *f) != fingerprint;
+            || self.last_frame.as_ref().map(|(f, c, _)| (*f, *c))
+                != fingerprint.map(|f| (f, clear));
         if changed {
             // The list is kept to keep its handles alive: an address is not another handle's while it is compared.
-            self.last_frame = fingerprint.map(|f| (f, commands.clone()));
+            self.last_frame = fingerprint.map(|f| (f, clear, commands.clone()));
         } else if self.target.keeps_frame() {
             return;
         }
