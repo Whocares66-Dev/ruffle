@@ -419,6 +419,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
     pub fn register_texture(&self, texture: wgpu::Texture) -> BitmapHandle {
         self.host_textures.set(true);
         BitmapHandle(Arc::new(Texture {
+            view: texture.create_view(&Default::default()),
             texture,
             repeating_linear: Default::default(),
             repeating_nearest: Default::default(),

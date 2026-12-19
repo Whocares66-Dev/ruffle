@@ -1,6 +1,5 @@
 use crate::backend::RenderTargetMode;
-use crate::blend::BlendType;
-use crate::blend::TrivialBlend;
+use crate::blend::{BlendType, ComplexBlend, TrivialBlend};
 use crate::buffer_pool::TexturePool;
 use crate::mesh::{DrawType, Mesh, as_mesh};
 use crate::surface::Surface;
