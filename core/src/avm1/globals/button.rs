@@ -48,6 +48,7 @@ const PROTO_DECLS: StaticDeclarations = declare_static_properties! {
     "filters" => property(button_getter!(filters), button_setter!(set_filters); READ_ONLY | VERSION_8);
     "cacheAsBitmap" => property(button_getter!(cache_as_bitmap), button_setter!(set_cache_as_bitmap); READ_ONLY | VERSION_8);
     "blendMode" => property(button_getter!(blend_mode), button_setter!(set_blend_mode); READ_ONLY | VERSION_8);
+    "hitTestDisable" => property(button_getter!(hit_test_disable), button_setter!(set_hit_test_disable); DONT_ENUM | DONT_DELETE | VERSION_8);
 };
 
 /// Defined lazily by the constructor, see
@@ -81,6 +82,22 @@ fn constructor<'gc>(
 ) -> Result<Value<'gc>, Error<'gc>> {
     property_decl::define_lazy_proto_properties_of(activation, this, LAZY_PROTO_DECLS);
     Ok(this.into())
+}
+
+fn hit_test_disable<'gc>(
+    this: Avm1Button<'gc>,
+    _activation: &mut Activation<'_, 'gc>,
+) -> Result<Value<'gc>, Error<'gc>> {
+    Ok(this.hit_test_disable().into())
+}
+
+fn set_hit_test_disable<'gc>(
+    this: Avm1Button<'gc>,
+    activation: &mut Activation<'_, 'gc>,
+    value: Value<'gc>,
+) -> Result<(), Error<'gc>> {
+    this.set_hit_test_disable(value.as_bool(activation.swf_version()));
+    Ok(())
 }
 
 fn blend_mode<'gc>(

@@ -349,6 +349,11 @@ impl<'gc> TDisplayObject<'gc> for Avm1Button<'gc> {
         point: Point<Twips>,
         options: HitTestOptions,
     ) -> bool {
+        if self.hit_test_disable()
+            || (options.contains(HitTestOptions::SKIP_INVISIBLE) && !self.visible())
+        {
+            return false;
+        }
         for child in self.iter_render_list() {
             if child.hit_test_shape(context, point, options) {
                 return true;
@@ -552,7 +557,7 @@ impl<'gc> TInteractiveObject<'gc> for Avm1Button<'gc> {
         require_button_mode: bool,
     ) -> Option<InteractiveObject<'gc>> {
         // The button is hovered if the mouse is over any child nodes.
-        if self.visible() && self.mouse_enabled() {
+        if !self.hit_test_disable() && self.visible() && self.mouse_enabled() {
             for child in self.iter_render_list().rev() {
                 let result = child
                     .as_interactive()

@@ -3261,7 +3261,8 @@ impl<'gc> TInteractiveObject<'gc> for EditText<'gc> {
         }
 
         // The text is hovered if the mouse is over any child nodes.
-        if self.visible()
+        if !self.hit_test_disable()
+            && self.visible()
             && self.mouse_enabled()
             && (self.is_selectable() || self.is_link_at(point))
             && self.hit_test_shape(context, point, HitTestOptions::MOUSE_PICK)

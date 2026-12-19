@@ -2731,6 +2731,10 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
         point: Point<Twips>,
         options: HitTestOptions,
     ) -> bool {
+        if self.hit_test_disable() {
+            return false;
+        }
+
         if options.contains(HitTestOptions::SKIP_INVISIBLE)
             && !self.visible()
             && self.maskee().is_none()
@@ -3057,7 +3061,7 @@ impl<'gc> TInteractiveObject<'gc> for MovieClip<'gc> {
         // list). In captures of such a removal, Flash Player froze
         // `_droptarget` and stopped delivering release events; Ruffle
         // emulates none of that and simply excludes the removed clip.
-        if self.avm1_removed() {
+        if self.avm1_removed() || self.hit_test_disable() {
             return None;
         }
 

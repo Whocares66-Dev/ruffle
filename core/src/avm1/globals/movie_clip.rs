@@ -78,6 +78,7 @@ const PROTO_DECLS: StaticDeclarations = declare_static_properties! {
     "transform" => property(mc_getter!(transform), mc_setter!(set_transform); DONT_ENUM | VERSION_8);
     "blendMode" => property(mc_getter!(blend_mode), mc_setter!(set_blend_mode); DONT_DELETE | DONT_ENUM | VERSION_8);
     "scale9Grid" => property(mc_getter!(scale_9_grid), mc_setter!(set_scale_9_grid); DONT_DELETE | DONT_ENUM | VERSION_8);
+    "hitTestDisable" => property(mc_getter!(hit_test_disable), mc_setter!(set_hit_test_disable); DONT_DELETE | DONT_ENUM | VERSION_8);
     "getURL" => method(@As2 mc_method!(get_url); DONT_ENUM | DONT_DELETE);
     "unloadMovie" => method(@As2 mc_method!(unload_movie); DONT_ENUM | DONT_DELETE);
     "loadVariables" => method(@As2 mc_method!(load_variables); DONT_ENUM | DONT_DELETE);
@@ -125,6 +126,22 @@ const PROTO_DECLS: StaticDeclarations = declare_static_properties! {
     // NOTE: `tabEnabled` is not a built-in property of MovieClip.
     // NOTE: `tabChildren` is not a built-in property of MovieClip.
 };
+
+fn hit_test_disable<'gc>(
+    movie_clip: MovieClip<'gc>,
+    _activation: &mut Activation<'_, 'gc>,
+) -> Result<Value<'gc>, Error<'gc>> {
+    Ok(movie_clip.hit_test_disable().into())
+}
+
+fn set_hit_test_disable<'gc>(
+    movie_clip: MovieClip<'gc>,
+    activation: &mut Activation<'_, 'gc>,
+    value: Value<'gc>,
+) -> Result<(), Error<'gc>> {
+    movie_clip.set_hit_test_disable(value.as_bool(activation.swf_version()));
+    Ok(())
+}
 
 pub fn create_class<'gc>(
     context: &mut DeclContext<'_, 'gc>,

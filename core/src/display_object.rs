@@ -811,6 +811,14 @@ impl<'gc> DisplayObjectBase<'gc> {
         self.set_flag(DisplayObjectFlags::COLOR_TRANSFORMED_BY_SCRIPT, value);
     }
 
+    fn hit_test_disable(&self) -> bool {
+        self.contains_flag(DisplayObjectFlags::HIT_TEST_DISABLE)
+    }
+
+    fn set_hit_test_disable(&self, value: bool) {
+        self.set_flag(DisplayObjectFlags::HIT_TEST_DISABLE, value);
+    }
+
     fn placed_by_avm1_script(&self) -> bool {
         self.contains_flag(DisplayObjectFlags::PLACED_BY_AVM1_SCRIPT)
     }
@@ -2473,6 +2481,18 @@ pub trait TDisplayObject<'gc>:
         self.base().set_color_transformed_by_script(value)
     }
 
+    /// Scaleform's `hitTestDisable` flag: when set, this object and its subtree are excluded from
+    /// mouse picking and hit-testing (`GFxSprite::GetTopMostMouseEntity`, `PointTestLocal`).
+    #[no_dynamic]
+    fn hit_test_disable(self) -> bool {
+        self.base().hit_test_disable()
+    }
+
+    #[no_dynamic]
+    fn set_hit_test_disable(self, value: bool) {
+        self.base().set_hit_test_disable(value)
+    }
+
     /// Whether this display object prefers to be cached into a bitmap rendering.
     /// This is the PlaceObject `cacheAsBitmap` flag - and may be overridden if filters are applied.
     /// Consider `is_bitmap_cached` for if a bitmap cache is actually in use.
@@ -2887,7 +2907,8 @@ pub trait TDisplayObject<'gc>:
         options: HitTestOptions,
     ) -> bool {
         // Default to using bounding box.
-        (!options.contains(HitTestOptions::SKIP_INVISIBLE) || self.visible())
+        !self.hit_test_disable()
+            && (!options.contains(HitTestOptions::SKIP_INVISIBLE) || self.visible())
             && self.hit_test_bounds(point)
     }
 
@@ -3287,6 +3308,10 @@ bitflags! {
         /// Whether this object's color transform (or alpha) has been set by ActionScript. A timeline's color transform is
         /// applied, though its matrix is not, where only the matrix was (`TRANSFORMED_BY_SCRIPT` without this).
         const COLOR_TRANSFORMED_BY_SCRIPT = 1 << 18;
+
+        /// Scaleform's `hitTestDisable`: excludes this object and its subtree from mouse picking
+        /// and hit-testing.
+        const HIT_TEST_DISABLE = 1 << 19;
     }
 }
 

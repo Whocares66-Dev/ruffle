@@ -73,6 +73,7 @@ const PROTO_DECLS: StaticDeclarations = declare_static_properties! {
     "filters" => property(tf_getter!(filters), tf_setter!(set_filters); DONT_DELETE | VERSION_8);
     "textAutoSize" => property(tf_getter!(text_auto_size), tf_setter!(set_text_auto_size); DONT_ENUM | DONT_DELETE | VERSION_8);
     "verticalAlign" => property(tf_getter!(vertical_align), tf_setter!(set_vertical_align); DONT_ENUM | DONT_DELETE | VERSION_8);
+    "hitTestDisable" => property(tf_getter!(hit_test_disable), tf_setter!(set_hit_test_disable); DONT_ENUM | DONT_DELETE | VERSION_8);
 };
 
 /// Defined lazily by the constructor, see
@@ -674,6 +675,22 @@ pub fn set_auto_size<'gc>(
     };
     this.set_autosize(mode, activation.context);
 
+    Ok(())
+}
+
+fn hit_test_disable<'gc>(
+    this: EditText<'gc>,
+    _activation: &mut Activation<'_, 'gc>,
+) -> Result<Value<'gc>, Error<'gc>> {
+    Ok(this.hit_test_disable().into())
+}
+
+fn set_hit_test_disable<'gc>(
+    this: EditText<'gc>,
+    activation: &mut Activation<'_, 'gc>,
+    value: Value<'gc>,
+) -> Result<(), Error<'gc>> {
+    this.set_hit_test_disable(value.as_bool(activation.swf_version()));
     Ok(())
 }
 
