@@ -54,6 +54,18 @@ impl<'gc> BitmapCharacter<'gc> {
         }
     }
 
+    /// Creates a bitmap character backed directly by an already-registered host `handle`
+    /// (for example a Scaleform `img://` bitmap resolved by the host for an HTML `<img>` tag).
+    pub fn from_handle(width: u32, height: u32, handle: BitmapHandle) -> Self {
+        let cell = OnceCell::new();
+        let _ = cell.set(handle);
+        Self {
+            compressed: CompressedBitmap::Host { width, height },
+            handle: cell,
+            avm2_class: Lock::new(BitmapClass::NoSubclass),
+        }
+    }
+
     pub fn compressed(&self) -> &CompressedBitmap {
         &self.compressed
     }
@@ -105,6 +117,8 @@ pub enum CompressedBitmap {
         height: u32,
     },
     Lossless(DefineBitsLossless<SwfSlice>),
+    /// A bitmap already registered with the renderer by the host (no compressed SWF tag payload).
+    Host { width: u32, height: u32 },
 }
 
 impl CompressedBitmap {
@@ -135,6 +149,10 @@ impl CompressedBitmap {
                 width: define_bits_lossless.width.into(),
                 height: define_bits_lossless.height.into(),
             },
+            CompressedBitmap::Host { width, height } => BitmapSize {
+                width: *width,
+                height: *height,
+            },
         }
     }
 
@@ -154,6 +172,7 @@ impl CompressedBitmap {
             CompressedBitmap::Lossless(define_bits_lossless) => {
                 ruffle_render::utils::decode_define_bits_lossless(define_bits_lossless)
             }
+            CompressedBitmap::Host { .. } => Err(RenderError::UnknownType),
         }
     }
 }

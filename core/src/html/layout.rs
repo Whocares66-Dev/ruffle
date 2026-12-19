@@ -727,9 +727,7 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
     /// beside the text instead of placing it in the line; those are laid out
     /// in the line here too.
     fn lay_out_image(&mut self, start: usize, span: &TextSpan, image: &TextSpanImage) {
-        let bitmap = self
-            .context
-            .get_bitmap_by_export_name(self.movie, &image.src);
+        let bitmap = self.context.get_bitmap_for_image(self.movie, &image.src);
         let (natural_width, natural_height) = bitmap
             .map(|bitmap| {
                 let size = bitmap.compressed().size();

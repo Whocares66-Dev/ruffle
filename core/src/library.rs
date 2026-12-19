@@ -1,12 +1,12 @@
 use crate::avm1::{PropertyMap as Avm1PropertyMap, PropertyMap};
 use crate::avm2::{Class as Avm2Class, Domain as Avm2Domain};
 use crate::backend::audio::SoundHandle;
-use crate::character::Character;
+use crate::character::{BitmapCharacter, Character};
 use crate::display_object::{Bitmap, DisplayObject, Graphic, MorphShape, Text};
 use crate::font::{Font, FontDescriptor, FontLike, FontQuery, FontType};
 use crate::string::AvmString;
 use crate::tag_utils::{SwfMovie, SwfSlice};
-use gc_arena::{Collect, Mutation};
+use gc_arena::{Collect, Gc, Mutation};
 use ruffle_render::backend::RenderBackend;
 use ruffle_render::bitmap::BitmapHandle;
 use ruffle_wstr::{WStr, WString};
@@ -444,6 +444,10 @@ pub struct Library<'gc> {
     /// The pictures the host gives the bitmaps of a movie loaded from a URL (see [`Library::set_url_bitmap`]).
     #[collect(require_static)]
     url_bitmaps: FnvHashMap<String, BitmapHandle>,
+
+    /// Dynamic `img://` / `imgps://` bitmaps resolved via [`UiBackend::load_html_image`] for HTML
+    /// `<img>` tags, cached by full URL (including size query hints).
+    html_images: FnvHashMap<String, Gc<'gc, BitmapCharacter<'gc>>>,
 }
 
 impl<'gc> Library<'gc> {
@@ -458,6 +462,7 @@ impl<'gc> Library<'gc> {
             default_font_cache: Default::default(),
             avm2_class_registry: Default::default(),
             url_bitmaps: Default::default(),
+            html_images: Default::default(),
         }
     }
 
@@ -466,12 +471,39 @@ impl<'gc> Library<'gc> {
     /// there, and a host that draws again needs no reload. Only for movies loaded after the call. The URL is taken up to
     /// its query, which Scaleform's image loaders use for size hints (`?Width=..&Height=..`).
     pub fn set_url_bitmap(&mut self, url: &str, handle: BitmapHandle) {
-        self.url_bitmaps.insert(url_path(url).to_owned(), handle);
+        let base = url_path(url).to_owned();
+        self.html_images.retain(|k, _| url_path(k) != base);
+        self.url_bitmaps.insert(base, handle);
     }
 
     /// The picture the host gave `url`, up to its query ([`Library::set_url_bitmap`]), if any.
     pub fn url_bitmap(&self, url: &str) -> Option<&BitmapHandle> {
         self.url_bitmaps.get(url_path(url))
+    }
+
+    /// Resolves and caches a dynamic external image (`img://` or `imgps://`) for an HTML `<img>`
+    /// tag via [`UiBackend::load_html_image`], honoring any live host texture bound via
+    /// [`Library::set_url_bitmap`].
+    pub fn get_or_load_html_image(
+        &mut self,
+        url: &str,
+        ui: &dyn UiBackend,
+        renderer: &mut dyn RenderBackend,
+        mc: &Mutation<'gc>,
+    ) -> Option<Gc<'gc, BitmapCharacter<'gc>>> {
+        if let Some(&cached) = self.html_images.get(url) {
+            return Some(cached);
+        }
+        let bitmap = ui.load_html_image(url)?;
+        let (width, height) = (bitmap.width(), bitmap.height());
+        let handle = if let Some(bound) = self.url_bitmap(url) {
+            bound.clone()
+        } else {
+            renderer.register_bitmap(bitmap).ok()?
+        };
+        let character = Gc::new(mc, BitmapCharacter::from_handle(width, height, handle));
+        self.html_images.insert(url.to_owned(), character);
+        Some(character)
     }
 
     pub fn library_for_movie(&self, movie: SwfMovie<'gc>) -> Option<&MovieLibrary<'gc>> {

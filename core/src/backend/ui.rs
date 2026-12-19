@@ -125,6 +125,13 @@ pub trait UiBackend: Any {
         Vec::new()
     }
 
+    /// Resolves a dynamic image URL (such as Scaleform's `img://` or `imgps://` inside HTML
+    /// `<img>` tags) to decoded pixel data for layout and rendering. Returning `None` leaves the
+    /// tag unresolved.
+    fn load_html_image(&self, _url: &str) -> Option<ruffle_render::bitmap::Bitmap<'static>> {
+        None
+    }
+
     /// Get the clipboard content
     fn clipboard_content(&mut self) -> String;
 

@@ -33,21 +33,33 @@ pub trait LayoutContext<'gc> {
         is_italic: bool,
     ) -> Vec<Font<'gc>>;
 
-    /// Find the bitmap a movie exports under the given linkage name, for an
-    /// `<img src="...">` in HTML text.
-    fn get_bitmap_by_export_name(
-        &self,
+    /// Find the bitmap for an `<img src="...">` in HTML text: either a dynamic Scaleform URL
+    /// (`img://` or `imgps://`, resolved through [`crate::backend::ui::UiBackend::load_html_image`])
+    /// or a bitmap exported by `movie` under that linkage name.
+    fn get_bitmap_for_image(
+        &mut self,
         movie: SwfMovie<'gc>,
         name: &WStr,
     ) -> Option<Gc<'gc, BitmapCharacter<'gc>>>;
 }
 
-/// The bitmap exported by `movie` as `name`, if it is one.
-fn bitmap_by_export_name<'gc>(
-    library: &crate::library::Library<'gc>,
+/// Resolves an HTML `<img>` `src`: dynamic Scaleform URLs (`img://` / `imgps://`, matching
+/// `GFxEditTextCharacter::ProcessImageTags`) go to the host backend; everything else looks up
+/// the bitmap exported by `movie` as `name`.
+fn bitmap_for_image<'gc>(
+    library: &mut crate::library::Library<'gc>,
+    ui: &dyn crate::backend::ui::UiBackend,
+    renderer: &mut dyn ruffle_render::backend::RenderBackend,
+    mc: &Mutation<'gc>,
     movie: SwfMovie<'gc>,
     name: &WStr,
 ) -> Option<Gc<'gc, BitmapCharacter<'gc>>> {
+    let utf8 = name.to_utf8_lossy();
+    if (utf8.len() >= 6 && utf8[..6].eq_ignore_ascii_case("img://"))
+        || (utf8.len() >= 8 && utf8[..8].eq_ignore_ascii_case("imgps://"))
+    {
+        return library.get_or_load_html_image(&utf8, ui, renderer, mc);
+    }
     match library.library_for_movie(movie)?.character_by_export_name(name)? {
         (_, Character::Bitmap(bitmap)) => Some(bitmap),
         _ => None,
@@ -104,12 +116,19 @@ impl<'gc> LayoutContext<'gc> for UpdateContext<'gc> {
         )
     }
 
-    fn get_bitmap_by_export_name(
-        &self,
+    fn get_bitmap_for_image(
+        &mut self,
         movie: SwfMovie<'gc>,
         name: &WStr,
     ) -> Option<Gc<'gc, BitmapCharacter<'gc>>> {
-        bitmap_by_export_name(self.library, movie, name)
+        bitmap_for_image(
+            self.library,
+            self.ui,
+            self.renderer,
+            self.gc_context,
+            movie,
+            name,
+        )
     }
 }
 
@@ -163,11 +182,18 @@ impl<'gc> LayoutContext<'gc> for RenderContext<'_, 'gc> {
         )
     }
 
-    fn get_bitmap_by_export_name(
-        &self,
+    fn get_bitmap_for_image(
+        &mut self,
         movie: SwfMovie<'gc>,
         name: &WStr,
     ) -> Option<Gc<'gc, BitmapCharacter<'gc>>> {
-        bitmap_by_export_name(self.library, movie, name)
+        bitmap_for_image(
+            self.library,
+            self.ui,
+            self.renderer,
+            self.gc_context,
+            movie,
+            name,
+        )
     }
 }
