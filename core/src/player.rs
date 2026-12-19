@@ -2674,6 +2674,12 @@ impl Player {
         self.mutate_with_update_context(|context| context.library.set_url_bitmap(url, handle));
     }
 
+    /// Removes any host bitmap previously bound to `url` via [`Self::set_url_bitmap_handle`],
+    /// releasing its handle so the underlying GPU texture can be dropped.
+    pub fn remove_url_bitmap_handle(&mut self, url: &str) -> bool {
+        self.mutate_with_update_context(|context| context.library.remove_url_bitmap(url))
+    }
+
     /// Gives the root movie's bitmap exported as `name` the picture `handle` in place of its own (see
     /// [`crate::character::BitmapCharacter::set_handle`]): false when the movie has no bitmap of that name, or it has
     /// been drawn already.

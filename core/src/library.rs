@@ -476,6 +476,15 @@ impl<'gc> Library<'gc> {
         self.url_bitmaps.insert(base, handle);
     }
 
+    /// Removes any host bitmap previously bound to `url` (up to its query) via
+    /// [`Library::set_url_bitmap`] and invalidates matching cached HTML images so the stored
+    /// [`BitmapHandle`] and its underlying GPU texture can be dropped.
+    pub fn remove_url_bitmap(&mut self, url: &str) -> bool {
+        let base = url_path(url);
+        self.html_images.retain(|k, _| url_path(k) != base);
+        self.url_bitmaps.remove(base).is_some()
+    }
+
     /// The picture the host gave `url`, up to its query ([`Library::set_url_bitmap`]), if any.
     pub fn url_bitmap(&self, url: &str) -> Option<&BitmapHandle> {
         self.url_bitmaps.get(url_path(url))
@@ -940,6 +949,13 @@ mod tests {
             Some(&handle)
         );
         assert_eq!(library.url_bitmap("img://portrait_a1"), None);
+
+        // Removing the URL bitmap drops its handle ref and clears lookup for any query variant.
+        assert_eq!(std::sync::Arc::strong_count(&handle.0), 2);
+        assert!(library.remove_url_bitmap("img://portrait_a0?Width=128"));
+        assert_eq!(library.url_bitmap("img://portrait_a0"), None);
+        assert_eq!(std::sync::Arc::strong_count(&handle.0), 1);
+        assert!(!library.remove_url_bitmap("img://portrait_a0"));
     }
 
     #[test]
@@ -1073,6 +1089,30 @@ mod tests {
                 1,
                 "live url_bitmap bypasses load_html_image"
             );
+
+            // Unbinding removes both url_bitmaps and cached html_images for that URL path.
+            assert!(lib.remove_url_bitmap("img://icon.dds"));
+            assert_eq!(lib.url_bitmap("img://icon.dds"), None);
+            assert!(
+                lib.get_or_load_html_image("img://icon.dds?Width=16", &ui, &mut renderer, mc)
+                    .is_none(),
+                "queried cache entry must be invalidated on unbind"
+            );
+            let b4 = lib
+                .get_or_load_html_image("img://icon.dds", &ui, &mut renderer, mc)
+                .expect("should reload from UiBackend after unbind");
+            assert_eq!(b4.compressed().size().width, 4);
+            assert_eq!(
+                ui.loads.get(),
+                3,
+                "unbinding invalidates cached html_images"
+            );
         });
+        arena.finish_cycle();
+        assert_eq!(
+            std::sync::Arc::strong_count(&live.0),
+            1,
+            "unbound handle must be dropped after GC"
+        );
     }
 }
