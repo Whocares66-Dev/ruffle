@@ -694,6 +694,30 @@ impl Player {
         self.mouse_cursor
     }
 
+    /// Scaleform's `GFxMovieRoot::HitTest(x, y, HitTest_ShapesNoInvisible = 3)` in viewport
+    /// coordinates: tests whether any visible, non-`hitTestDisable` shape lies under `(x, y)`
+    /// without moving the mouse or executing ActionScript.
+    pub fn hit_test_stage(&mut self, viewport_x: f64, viewport_y: f64) -> bool {
+        self.mutate_with_update_context(|context| {
+            let point = context.stage.inverse_view_matrix()
+                * Point::from_pixels(viewport_x, viewport_y);
+            crate::display_object::scaleform_hit_test(context, point)
+        })
+    }
+
+    /// Dot-separated target path (`"_level0.foo.bar"`) of the topmost entity under the current
+    /// mouse position (`GFxMovieRoot::GetTopMostEntity`), matching `Mouse.getTopMostEntity(test_all)`.
+    pub fn top_most_entity_path(&mut self, test_all: bool) -> Option<String> {
+        self.mutate_with_update_context(|context| {
+            crate::display_object::scaleform_top_most_entity(
+                context,
+                *context.mouse_position,
+                test_all,
+            )
+            .map(|e| e.as_displayobject().path().to_string())
+        })
+    }
+
     /// Returns the master volume of the player. 1.0 is 100% volume.
     ///
     /// The volume is linear and not adapted for logarithmic hearing.
@@ -1246,12 +1270,19 @@ impl Player {
                 ),
                 InputEvent::MouseWheel { delta } => {
                     let delta = Value::from(delta.lines());
+                    let target = crate::display_object::scaleform_top_most_entity(
+                        context,
+                        *context.mouse_position,
+                        true,
+                    )
+                    .map(|e| Value::String(AvmString::new(context.gc(), e.as_displayobject().path())))
+                    .unwrap_or(Value::Null);
                     (
                         None,
                         Some((
                             istr!(context, "Mouse"),
                             istr!(context, "onMouseWheel"),
-                            vec![delta],
+                            vec![delta, target],
                         )),
                     )
                 }

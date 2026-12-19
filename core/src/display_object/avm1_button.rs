@@ -245,7 +245,23 @@ impl<'gc> Avm1Button<'gc> {
         }
     }
 
-    fn enabled(self, context: &mut UpdateContext<'gc>) -> bool {
+    pub(crate) fn hit_test_button_area(
+        self,
+        context: &mut UpdateContext<'gc>,
+        point: Point<Twips>,
+    ) -> bool {
+        if self.hit_test_disable() || !self.visible() {
+            return false;
+        }
+        for child in self.0.cell.borrow().hit_area.values() {
+            if child.hit_test_shape(context, point, HitTestOptions::MOUSE_PICK) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn enabled(self, context: &mut UpdateContext<'gc>) -> bool {
         self.get_boolean_property(istr!(context, "enabled"), true, context)
     }
 

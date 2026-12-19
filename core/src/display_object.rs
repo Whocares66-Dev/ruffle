@@ -54,6 +54,7 @@ pub use bitmap::{Bitmap, BitmapClass};
 #[allow(unused)]
 pub use edit_text::LayoutDebugBoxesFlag;
 pub use edit_text::{AutoSizeMode, EditText, TextAutoSize, TextSelection, VerticalAlign};
+pub(crate) use movie_clip::{scaleform_hit_test, scaleform_top_most_entity};
 pub use graphic::Graphic;
 pub use interactive::{Avm2MousePick, InteractiveObject, TInteractiveObject};
 pub use loader_display::LoaderDisplay;

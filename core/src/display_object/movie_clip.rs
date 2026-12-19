@@ -2276,7 +2276,7 @@ impl<'gc> MovieClip<'gc> {
         Ok(())
     }
 
-    fn enabled(self, context: &mut UpdateContext<'gc>) -> bool {
+    pub(crate) fn enabled(self, context: &mut UpdateContext<'gc>) -> bool {
         if !self.movie().is_action_script_3() {
             self.get_avm1_boolean_property(istr!(context, "enabled"), context, |_| true)
         } else {
@@ -5182,4 +5182,221 @@ fn prune_unused_movie_library<'gc>(
         return;
     }
     context.library.remove_movie(movie);
+}
+
+/// Result of Scaleform's display-list pick (`GFxSprite::GetTopMostMouseEntity` / `HitTest`).
+#[derive(Copy, Clone)]
+pub(crate) enum ScaleformPick<'gc> {
+    None,
+    /// A visible non-`hitTestDisable` shape matched, but no matching entity was returned yet
+    /// (propagates to ancestor clips so a parent button catches hits on its child graphics).
+    Shape,
+    /// The topmost matching interactive entity (MovieClip, Button, or EditText).
+    Entity(InteractiveObject<'gc>),
+}
+
+impl<'gc> MovieClip<'gc> {
+    /// Scaleform's `GFxSprite::GetTopMostMouseEntity` (`0x0096B610`) and `HitTest_ShapesNoInvisible`:
+    /// walks the display list in reverse depth order, honoring `_visible`, `hitTestDisable`, `setMask`,
+    /// timeline `clip_depth` masks, `scale9Grid`, `hitArea` (even when invisible), `enabled`,
+    /// `EditText`, and `Avm1Button`.
+    pub(crate) fn scaleform_pick(
+        self,
+        context: &mut UpdateContext<'gc>,
+        point: Point<Twips>,
+        test_all: bool,
+    ) -> ScaleformPick<'gc> {
+        if self.avm1_removed()
+            || self.hit_test_disable()
+            || !self.visible()
+            || self.maskee().is_some()
+        {
+            return ScaleformPick::None;
+        }
+
+        if let Some(masker) = self.masker()
+            && !masker.hit_test_shape(context, point, HitTestOptions::SKIP_INVISIBLE)
+        {
+            return ScaleformPick::None;
+        }
+
+        let Some(local_matrix) = self.global_to_local_matrix() else {
+            return ScaleformPick::None;
+        };
+        let point = super::scale9_content_point(self.into(), point);
+
+        let handles_mouse = |mc: MovieClip<'gc>, context: &mut UpdateContext<'gc>| {
+            mc.mouse_enabled() && mc.enabled(context) && mc.is_button_mode(context)
+        };
+
+        // Explicit `hitArea` replaces this clip's own hit shape (even when invisible).
+        if let Some(area) = self.avm1_hit_area(context)
+            && !area.avm1_removed()
+        {
+            let hit = area.hit_test_shape(context, point, HitTestOptions::SKIP_MASK);
+            if !hit {
+                return ScaleformPick::None;
+            }
+            return if self.avm1_parent().is_some() && (test_all || handles_mouse(self, context)) {
+                ScaleformPick::Entity(self.into())
+            } else {
+                ScaleformPick::Shape
+            };
+        }
+
+        let mut entity: Option<(InteractiveObject<'gc>, Depth)> = None;
+        let mut shape_depth: Option<Depth> = None;
+
+        for child in self.iter_render_list().rev() {
+            if child.clip_depth() > 0 {
+                let mask_covers_entity = entity.is_some_and(|(_, d)| child.clip_depth() >= d);
+                let mask_covers_shape = shape_depth.is_some_and(|d| child.clip_depth() >= d);
+                if mask_covers_entity || mask_covers_shape {
+                    let mask_hit = child.hit_test_shape(context, point, HitTestOptions::MOUSE_PICK);
+                    if !mask_hit {
+                        if mask_covers_entity {
+                            entity = None;
+                        }
+                        if mask_covers_shape {
+                            shape_depth = None;
+                        }
+                    } else if mask_covers_entity {
+                        return ScaleformPick::Entity(entity.unwrap().0);
+                    }
+                }
+                continue;
+            }
+
+            if entity.is_some() {
+                continue;
+            }
+
+            let pick = if let Some(mc) = child.as_movie_clip() {
+                mc.scaleform_pick(context, point, test_all)
+            } else if let Some(btn) = child.as_avm1_button() {
+                if btn.hit_test_disable() || !btn.visible() {
+                    ScaleformPick::None
+                } else {
+                    let mut child_hit = ScaleformPick::None;
+                    for sub in btn.iter_render_list().rev() {
+                        if let Some(sub_mc) = sub.as_movie_clip() {
+                            child_hit = sub_mc.scaleform_pick(context, point, test_all);
+                            if !matches!(child_hit, ScaleformPick::None) {
+                                break;
+                            }
+                        }
+                    }
+                    if matches!(child_hit, ScaleformPick::Entity(_)) {
+                        child_hit
+                    } else if btn.hit_test_button_area(context, point)
+                        || matches!(child_hit, ScaleformPick::Shape)
+                    {
+                        if test_all || (btn.mouse_enabled() && btn.enabled(context)) {
+                            ScaleformPick::Entity(btn.into())
+                        } else {
+                            ScaleformPick::Shape
+                        }
+                    } else {
+                        ScaleformPick::None
+                    }
+                }
+            } else if let Some(et) = child.as_edit_text() {
+                if !et.hit_test_disable()
+                    && et.visible()
+                    && et.hit_test_shape(context, point, HitTestOptions::MOUSE_PICK)
+                {
+                    if test_all
+                        || (et.mouse_enabled() && (et.is_selectable() || et.is_link_at(point)))
+                    {
+                        ScaleformPick::Entity(et.into())
+                    } else {
+                        ScaleformPick::Shape
+                    }
+                } else {
+                    ScaleformPick::None
+                }
+            } else if child.hit_test_shape(context, point, HitTestOptions::MOUSE_PICK) {
+                ScaleformPick::Shape
+            } else {
+                ScaleformPick::None
+            };
+
+            match pick {
+                ScaleformPick::Entity(found) => entity = Some((found, child.depth())),
+                ScaleformPick::Shape if shape_depth.is_none() => shape_depth = Some(child.depth()),
+                ScaleformPick::Shape | ScaleformPick::None => {}
+            }
+        }
+
+        if let Some((found, _)) = entity {
+            return ScaleformPick::Entity(found);
+        }
+
+        let self_hit = shape_depth.is_some()
+            || self
+                .drawing()
+                .is_some_and(|d| d.hit_test(local_matrix * point, &local_matrix));
+
+        if !self_hit {
+            return ScaleformPick::None;
+        }
+
+        if self.avm1_parent().is_some() && (test_all || handles_mouse(self, context)) {
+            ScaleformPick::Entity(self.into())
+        } else {
+            ScaleformPick::Shape
+        }
+    }
+}
+
+/// Walks all stage levels from top to bottom using Scaleform picking semantics.
+pub(crate) fn scaleform_pick_stage<'gc>(
+    context: &mut UpdateContext<'gc>,
+    point: Point<Twips>,
+    test_all: bool,
+) -> ScaleformPick<'gc> {
+    let mut saw_shape = false;
+    for level in context.stage.iter_render_list().rev() {
+        let pick = if let Some(mc) = level.as_movie_clip() {
+            mc.scaleform_pick(context, point, test_all)
+        } else if level.hit_test_shape(context, point, HitTestOptions::MOUSE_PICK) {
+            ScaleformPick::Shape
+        } else {
+            ScaleformPick::None
+        };
+        match pick {
+            ScaleformPick::Entity(e) => return ScaleformPick::Entity(e),
+            ScaleformPick::Shape => saw_shape = true,
+            ScaleformPick::None => {}
+        }
+    }
+    if saw_shape {
+        ScaleformPick::Shape
+    } else {
+        ScaleformPick::None
+    }
+}
+
+/// Topmost entity under `point` in global stage coordinates (`GFxMovieRoot::GetTopMostEntity`).
+pub(crate) fn scaleform_top_most_entity<'gc>(
+    context: &mut UpdateContext<'gc>,
+    point: Point<Twips>,
+    test_all: bool,
+) -> Option<InteractiveObject<'gc>> {
+    match scaleform_pick_stage(context, point, test_all) {
+        ScaleformPick::Entity(e) => Some(e),
+        ScaleformPick::Shape | ScaleformPick::None => None,
+    }
+}
+
+/// Whether any visible, non-`hitTestDisable` shape lies under `point` in global stage coordinates
+/// (`GFxMovieRoot::HitTest` with `HitTest_ShapesNoInvisible = 3`).
+pub(crate) fn scaleform_hit_test<'gc>(
+    context: &mut UpdateContext<'gc>,
+    point: Point<Twips>,
+) -> bool {
+    !matches!(
+        scaleform_pick_stage(context, point, true),
+        ScaleformPick::None
+    )
 }

@@ -2675,7 +2675,7 @@ impl<'gc> EditText<'gc> {
         }
     }
 
-    fn is_link_at(self, point: Point<Twips>) -> bool {
+    pub(crate) fn is_link_at(self, point: Point<Twips>) -> bool {
         let Some(mut position) = self.global_to_local(point) else {
             return false;
         };
