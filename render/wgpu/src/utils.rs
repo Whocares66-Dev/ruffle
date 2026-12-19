@@ -214,7 +214,6 @@ pub fn run_copy_pipeline(
     );
 }
 
-#[expect(clippy::too_many_arguments)]
 pub(crate) fn copy_into_region(
     descriptors: &Descriptors,
     format: wgpu::TextureFormat,

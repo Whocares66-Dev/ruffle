@@ -5389,10 +5389,7 @@ pub(crate) fn scaleform_top_most_entity<'gc>(
 
 /// Whether any visible, non-`hitTestDisable` shape lies under `point` in global stage coordinates
 /// (`GFxMovieRoot::HitTest` with `HitTest_ShapesNoInvisible = 3`).
-pub(crate) fn scaleform_hit_test<'gc>(
-    context: &mut UpdateContext<'gc>,
-    point: Point<Twips>,
-) -> bool {
+pub(crate) fn scaleform_hit_test(context: &mut UpdateContext<'_>, point: Point<Twips>) -> bool {
     !matches!(
         scaleform_pick_stage(context, point, true),
         ScaleformPick::None

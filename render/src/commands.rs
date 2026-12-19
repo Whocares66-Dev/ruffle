@@ -90,7 +90,7 @@ impl CommandList {
             }
             t.perspective_projection.is_none()
         }
-        fn color(h: &mut std::collections::hash_map::DefaultHasher, c: &Color) {
+        fn color(h: &mut std::collections::hash_map::DefaultHasher, c: Color) {
             [c.r, c.g, c.b, c.a].hash(h);
         }
         self.commands.len().hash(h);
@@ -134,7 +134,7 @@ impl CommandList {
                     color: c,
                     matrix: m,
                 } => {
-                    color(h, c);
+                    color(h, *c);
                     matrix(h, m);
                     true
                 }

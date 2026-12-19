@@ -3748,7 +3748,7 @@ mod scaleform_parity_tests {
     #[test]
     fn fscommand_with_context_and_advance_zero_drain_actions() {
         struct ContextFs {
-            saw_advance: Arc<Cell<usize>>,
+            saw_advance: Rc<Cell<usize>>,
         }
         impl FsCommandProvider for ContextFs {
             fn on_fs_command(&self, _command: &str, _args: &str) -> bool {
@@ -3779,7 +3779,7 @@ mod scaleform_parity_tests {
         let swf = build_swf(80, 60, &[Tag::DoAction(&script), Tag::ShowFrame]);
         let movie =
             SwfMovieData::from_data(&swf, "file:///fs.swf".to_string(), None, None).unwrap();
-        let saw = Arc::new(Cell::new(0));
+        let saw = Rc::new(Cell::new(0));
         let player = PlayerBuilder::new()
             .with_movie(movie)
             .with_fs_commands(Box::new(ContextFs {
