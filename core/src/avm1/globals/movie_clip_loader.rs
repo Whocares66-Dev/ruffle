@@ -65,15 +65,25 @@ fn load_clip<'gc>(
                 _ => None,
             };
             if let Some(target) = target {
+                let url_str = url.to_utf8_lossy().into_owned();
+                let vm_data = MovieLoaderVMData::Avm1 {
+                    broadcaster: Some(this),
+                    base_clip: activation.base_clip(),
+                };
+                if crate::loader::LoadManager::try_load_movie_sync(
+                    activation.context,
+                    target,
+                    &url_str,
+                    vm_data,
+                ) {
+                    return Ok(true.into());
+                }
                 let future = activation.context.load_manager.load_movie_into_clip(
                     activation.context.player_handle(),
                     target,
-                    Request::get(url.to_utf8_lossy().into_owned()),
+                    Request::get(url_str),
                     None,
-                    MovieLoaderVMData::Avm1 {
-                        broadcaster: Some(this),
-                        base_clip: activation.base_clip(),
-                    },
+                    vm_data,
                 );
                 activation.context.navigator.spawn_future(future);
 

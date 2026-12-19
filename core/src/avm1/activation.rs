@@ -1428,17 +1428,25 @@ impl<'a, 'gc> Activation<'a, 'gc> {
                         url,
                         NavigationMethod::from_send_vars_method(action.send_vars_method()),
                     );
-                    let future = self.context.load_manager.load_movie_into_clip(
-                        self.context.player_handle(),
+                    let vm_data = MovieLoaderVMData::Avm1 {
+                        broadcaster: None,
+                        base_clip: self.base_clip,
+                    };
+                    if !crate::loader::LoadManager::try_load_movie_sync(
+                        self.context,
                         clip_target,
-                        request,
-                        None,
-                        MovieLoaderVMData::Avm1 {
-                            broadcaster: None,
-                            base_clip: self.base_clip,
-                        },
-                    );
-                    self.context.navigator.spawn_future(future);
+                        request.url(),
+                        vm_data,
+                    ) {
+                        let future = self.context.load_manager.load_movie_into_clip(
+                            self.context.player_handle(),
+                            clip_target,
+                            request,
+                            None,
+                            vm_data,
+                        );
+                        self.context.navigator.spawn_future(future);
+                    }
                 }
             }
             return Ok(FrameControl::Continue);
@@ -1456,17 +1464,26 @@ impl<'a, 'gc> Activation<'a, 'gc> {
                         mc.avm1_unload_movie(self.context);
                     }
                 } else {
-                    let future = self.context.load_manager.load_movie_into_clip(
-                        self.context.player_handle(),
+                    let url_str = url.to_utf8_lossy().into_owned();
+                    let vm_data = MovieLoaderVMData::Avm1 {
+                        broadcaster: None,
+                        base_clip: self.base_clip,
+                    };
+                    if !crate::loader::LoadManager::try_load_movie_sync(
+                        self.context,
                         clip_target,
-                        Request::get(url.to_utf8_lossy().into_owned()),
-                        None,
-                        MovieLoaderVMData::Avm1 {
-                            broadcaster: None,
-                            base_clip: self.base_clip,
-                        },
-                    );
-                    self.context.navigator.spawn_future(future);
+                        &url_str,
+                        vm_data,
+                    ) {
+                        let future = self.context.load_manager.load_movie_into_clip(
+                            self.context.player_handle(),
+                            clip_target,
+                            Request::get(url_str),
+                            None,
+                            vm_data,
+                        );
+                        self.context.navigator.spawn_future(future);
+                    }
                 }
             }
             return Ok(FrameControl::Continue);

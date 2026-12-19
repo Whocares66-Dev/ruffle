@@ -1621,15 +1621,24 @@ fn load_movie<'gc>(
     let method = NavigationMethod::from_method_str(&method.coerce_to_string(activation)?);
     let target_obj = target.object1_or_bare(activation.gc());
     let request = activation.object_into_request(target_obj, url, method);
+    let vm_data = crate::loader::MovieLoaderVMData::Avm1 {
+        broadcaster: None,
+        base_clip: activation.base_clip(),
+    };
+    if crate::loader::LoadManager::try_load_movie_sync(
+        activation.context,
+        DisplayObject::MovieClip(target),
+        request.url(),
+        vm_data,
+    ) {
+        return Ok(Value::Undefined);
+    }
     let future = activation.context.load_manager.load_movie_into_clip(
         activation.context.player_handle(),
         DisplayObject::MovieClip(target),
         request,
         None,
-        crate::loader::MovieLoaderVMData::Avm1 {
-            broadcaster: None,
-            base_clip: activation.base_clip(),
-        },
+        vm_data,
     );
     activation.context.navigator.spawn_future(future);
 

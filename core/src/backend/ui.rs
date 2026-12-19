@@ -132,6 +132,14 @@ pub trait UiBackend: Any {
         None
     }
 
+    /// Optional synchronous movie resolution for virtual/local URLs (such as Scaleform's `img://`
+    /// / `imgps://` loaded via `loadMovie` or `MovieClipLoader.loadClip`), returning
+    /// `(resolved_url, swf_bytes)` so the target clip's bitmap and dimensions populate immediately
+    /// instead of collapsing to 0x0 while waiting on the async navigator.
+    fn load_sync_movie(&self, _url: &str) -> Option<(String, Vec<u8>)> {
+        None
+    }
+
     /// Get the clipboard content
     fn clipboard_content(&mut self) -> String;
 

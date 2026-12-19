@@ -306,6 +306,71 @@ impl<'gc> LoadManager<'gc> {
         false
     }
 
+    /// Attempts to load `url` into an AVM1 `target_clip` synchronously via
+    /// [`crate::backend::ui::UiBackend::load_sync_movie`], populating frame 1 immediately so the
+    /// clip's dimensions and shapes are available without collapsing to 0x0 (Scaleform's `img://`
+    /// synchronous image loading). Returns `false` if the host does not serve `url` synchronously.
+    pub fn try_load_movie_sync(
+        context: &mut UpdateContext<'gc>,
+        target_clip: DisplayObject<'gc>,
+        url: &str,
+        vm_data: MovieLoaderVMData<'gc>,
+    ) -> bool {
+        if !matches!(vm_data, MovieLoaderVMData::Avm1 { .. }) {
+            return false;
+        }
+        if target_clip
+            .as_movie_clip()
+            .and_then(|mc| mc.loader_info())
+            .is_some()
+        {
+            return false;
+        }
+        if context
+            .stage
+            .root_clip()
+            .is_some_and(|root| DisplayObject::ptr_eq(root, target_clip))
+        {
+            return false;
+        }
+        let Some((resolved_url, bytes)) = context.ui.load_sync_movie(url) else {
+            return false;
+        };
+
+        if let Some(mc) = target_clip.as_movie_clip()
+            && !mc.movie().is_action_script_3()
+        {
+            mc.avm1_unload(context);
+        }
+
+        let loader = MovieLoader {
+            self_handle: None,
+            target_clip,
+            vm_data,
+            loader_status: LoaderStatus::Pending,
+            movie: None,
+        };
+        let handle = context.load_manager.add_loader(loader);
+        if MovieLoader::movie_loader_start(handle, context).is_err() {
+            return true;
+        }
+        if let Err(err) =
+            MovieLoader::movie_loader_data(handle, context, &bytes, resolved_url, 200, false, None)
+        {
+            tracing::warn!("Synchronous movie load failed for {url:?}: {err:?}");
+            return true;
+        }
+        if let Some(mc) = target_clip.as_movie_clip() {
+            mc.base().set_skip_next_enter_frame(false);
+            mc.run_frame_avm1(context);
+        }
+        context
+            .load_manager
+            .movie_clip_on_load(context.action_queue, &context.strings);
+        *context.needs_render = true;
+        true
+    }
+
     /// Kick off a movie clip load.
     ///
     /// Returns the loader's async process, which you will need to spawn.
