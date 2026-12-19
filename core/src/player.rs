@@ -651,6 +651,27 @@ impl Player {
         self.audio.tick();
     }
 
+    /// Processes pending load ticks, queued `onLoad` callbacks, and queued actions without
+    /// advancing the timeline frame clock or timers (Scaleform `GFxMovieRoot::Advance(0.0)`).
+    pub fn advance_zero_context(context: &mut UpdateContext<'_>) {
+        let mut limit = ExecutionLimit::none();
+        LoadManager::preload_tick(context, &mut limit);
+        context
+            .load_manager
+            .movie_clip_on_load(context.action_queue, &context.strings);
+        Self::run_actions(context);
+    }
+
+    /// Runs a zero-time advance (matching Scaleform `GFxMovieRoot::Advance(0.0)`): flushes pending
+    /// load ticks, queued actions, drag state, and stale hover state without advancing the
+    /// timeline clock or timers.
+    pub fn advance_zero(&mut self) {
+        self.update(Self::advance_zero_context);
+        if std::mem::take(&mut self.hover_stale) {
+            self.update_mouse_state(EnumSet::empty(), false, &mut false);
+        }
+    }
+
     pub fn time_til_next_timer(&self) -> Option<f64> {
         self.time_til_next_timer
     }
@@ -715,6 +736,19 @@ impl Player {
                 test_all,
             )
             .map(|e| e.as_displayobject().path().to_string())
+        })
+    }
+
+    /// Slash-separated `_target` path (`"/foo/bar"`) of the topmost entity under the current mouse
+    /// position (`GFxMovieRoot::GetTopMostEntity`), matching `Mouse.getTopMostEntity(test_all)._target`.
+    pub fn top_most_entity_target(&mut self, test_all: bool) -> Option<String> {
+        self.mutate_with_update_context(|context| {
+            crate::display_object::scaleform_top_most_entity(
+                context,
+                *context.mouse_position,
+                test_all,
+            )
+            .map(|e| e.as_displayobject().slash_path().to_string())
         })
     }
 

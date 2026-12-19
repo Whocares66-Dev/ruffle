@@ -31,11 +31,11 @@ pub fn fscommand<'gc>(
         return Err(make_error_2149(activation));
     }
 
-    if !activation
-        .context
-        .external_interface
-        .invoke_fs_command(&command.to_utf8_lossy(), &args.to_utf8_lossy())
-    {
+    if !crate::external::ExternalInterface::invoke_fs_command_with_context(
+        activation.context,
+        &command.to_utf8_lossy(),
+        &args.to_utf8_lossy(),
+    ) {
         tracing::warn!("Unknown FSCommand: {}", command);
     }
 

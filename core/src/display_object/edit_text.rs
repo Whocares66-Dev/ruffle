@@ -1815,12 +1815,15 @@ impl<'gc> EditText<'gc> {
             .find_line_index_by_y(position.y)
             .unwrap_or_else(|i| i);
         let line = layout.lines().get(line_index)?;
+        self.index_in_line_at_x(line, position.x)
+    }
 
-        // ...then find the box within that line that is the closest match to the X position.
+    /// Find the closest caret index within `line` for layout-space coordinate `x`.
+    fn index_in_line_at_x(self, line: &LayoutLine<'gc>, x: Twips) -> Option<usize> {
         let mut closest_layout_box: Option<&LayoutBox<'gc>> = None;
         for layout_box in line.boxes_iter() {
             if layout_box.is_text_box() {
-                if position.x >= layout_box.bounds().offset_x() || closest_layout_box.is_none() {
+                if x >= layout_box.bounds().offset_x() || closest_layout_box.is_none() {
                     closest_layout_box = Some(layout_box);
                 } else {
                     break;
@@ -1828,33 +1831,25 @@ impl<'gc> EditText<'gc> {
             }
         }
 
-        if let Some(layout_box) = closest_layout_box {
-            let origin = layout_box.bounds().origin();
-            let mut matrix = Matrix::translate(origin.x(), origin.y());
-            matrix = matrix.inverse().expect("Invertible layout matrix");
-            let local_position = matrix * position;
-
-            if let Some((text, _tf, font, params)) =
-                layout_box.as_renderable_text(self.0.text_spans.borrow().text())
-            {
-                let mut result = 0;
-                font.evaluate(text, params, |pos, _transform, _glyph, advance, x| {
-                    if local_position.x >= x {
-                        if local_position.x > x + (advance / 2) {
-                            result = string_utils::next_char_boundary(text, pos);
-                        } else {
-                            result = pos;
-                        }
-                    }
-                });
-                if let LayoutContent::Text { start, .. } = layout_box.content() {
-                    return Some(result + start);
+        let layout_box = closest_layout_box?;
+        let local_x = x - layout_box.bounds().offset_x();
+        let spans = self.0.text_spans.borrow();
+        let (text, _tf, font, params) = layout_box.as_renderable_text(spans.text())?;
+        let mut result = 0;
+        font.evaluate(text, params, |pos, _transform, _glyph, advance, glyph_x| {
+            if local_x >= glyph_x {
+                if local_x > glyph_x + (advance / 2) {
+                    result = string_utils::next_char_boundary(text, pos);
+                } else {
+                    result = pos;
                 }
             }
+        });
+        if let LayoutContent::Text { start, .. } = layout_box.content() {
+            Some(result + start)
+        } else {
+            None
         }
-
-        // Should only be reached if there are no text layout boxes at all.
-        None
     }
 
     /// The number of characters that currently can be inserted, considering `TextField.maxChars`
@@ -1896,6 +1891,10 @@ impl<'gc> EditText<'gc> {
             | TextControlCode::SelectRightWord
             | TextControlCode::SelectRightLine
             | TextControlCode::SelectRightDocument
+            | TextControlCode::SelectUp
+            | TextControlCode::SelectDown
+            | TextControlCode::SelectPageUp
+            | TextControlCode::SelectPageDown
             | TextControlCode::SelectAll => self.is_selectable(),
             TextControlCode::Copy | TextControlCode::Cut => {
                 !self.is_password() && !selection.is_caret()
@@ -1946,6 +1945,29 @@ impl<'gc> EditText<'gc> {
                 };
                 self.set_selection(Some(TextSelection::for_position(new_pos)));
             }
+            TextControlCode::MoveUp => {
+                let new_pos = if selection.is_caret() {
+                    self.find_new_position(control_code, selection.to)
+                } else {
+                    selection.start()
+                };
+                self.set_selection(Some(TextSelection::for_position(new_pos)));
+                self.scroll_to_position(new_pos, context);
+            }
+            TextControlCode::MoveDown => {
+                let new_pos = if selection.is_caret() {
+                    self.find_new_position(control_code, selection.to)
+                } else {
+                    selection.end()
+                };
+                self.set_selection(Some(TextSelection::for_position(new_pos)));
+                self.scroll_to_position(new_pos, context);
+            }
+            TextControlCode::MovePageUp | TextControlCode::MovePageDown => {
+                let new_pos = self.find_new_position(control_code, selection.to);
+                self.set_selection(Some(TextSelection::for_position(new_pos)));
+                self.scroll_to_position(new_pos, context);
+            }
             TextControlCode::SelectLeft
             | TextControlCode::SelectLeftWord
             | TextControlCode::SelectLeftLine
@@ -1963,6 +1985,14 @@ impl<'gc> EditText<'gc> {
                     let new_pos = self.find_new_position(control_code, selection.to);
                     self.set_selection(Some(TextSelection::for_range(selection.from, new_pos)))
                 }
+            }
+            TextControlCode::SelectUp
+            | TextControlCode::SelectDown
+            | TextControlCode::SelectPageUp
+            | TextControlCode::SelectPageDown => {
+                let new_pos = self.find_new_position(control_code, selection.to);
+                self.set_selection(Some(TextSelection::for_range(selection.from, new_pos)));
+                self.scroll_to_position(new_pos, context);
             }
             TextControlCode::SelectAll => {
                 self.set_selection(Some(TextSelection::for_range(0, self.text().len())));
@@ -2150,7 +2180,82 @@ impl<'gc> EditText<'gc> {
                 self.text().len()
             }
             TextControlCode::SelectLeftDocument | TextControlCode::MoveLeftDocument => 0,
+            TextControlCode::MoveUp | TextControlCode::SelectUp => {
+                self.find_vertical_position(current_pos, -1)
+            }
+            TextControlCode::MoveDown | TextControlCode::SelectDown => {
+                self.find_vertical_position(current_pos, 1)
+            }
+            TextControlCode::MovePageUp | TextControlCode::SelectPageUp => {
+                let page = (self.bottom_scroll().saturating_sub(self.scroll()) + 1) as isize;
+                self.find_vertical_position(current_pos, -page)
+            }
+            TextControlCode::MovePageDown | TextControlCode::SelectPageDown => {
+                let page = (self.bottom_scroll().saturating_sub(self.scroll()) + 1) as isize;
+                self.find_vertical_position(current_pos, page)
+            }
             _ => unreachable!(),
+        }
+    }
+
+    /// Move `current_pos` vertically by `line_delta` visual lines, preserving horizontal X
+    /// position on the target line and clamping to `0` above the first line or `text.len()` below
+    /// the last line (matching Scaleform `GFxTextEditorKit::OnKeyDown`).
+    fn find_vertical_position(self, current_pos: usize, line_delta: isize) -> usize {
+        let layout = self.0.layout.borrow();
+        let lines = layout.lines();
+        if lines.is_empty() {
+            return if line_delta < 0 { 0 } else { self.text().len() };
+        }
+
+        let line_index = layout
+            .find_line_index_by_position(current_pos)
+            .unwrap_or(lines.len() - 1);
+        let target_signed = line_index as isize + line_delta;
+        if target_signed < 0 {
+            return 0;
+        }
+        if target_signed >= lines.len() as isize {
+            return self.text().len();
+        }
+
+        let current_line = &lines[line_index];
+        let cursor_x = current_line
+            .char_x_bounds(current_pos)
+            .map(|(x_min, _)| x_min)
+            .or_else(|| {
+                (current_pos > current_line.start())
+                    .then(|| current_line.char_x_bounds(current_pos - 1))
+                    .flatten()
+                    .map(|(_, x_max)| x_max)
+            })
+            .unwrap_or_else(|| current_line.bounds().offset_x());
+
+        let target_line = &lines[target_signed as usize];
+        self.index_in_line_at_x(target_line, cursor_x)
+            .unwrap_or_else(|| target_line.start())
+    }
+
+    /// Adjusts `scroll` so the line containing `position` is inside `[scroll, bottom_scroll]`.
+    fn scroll_to_position(self, position: usize, context: &mut UpdateContext<'gc>) {
+        let line_1based = {
+            let layout = self.0.layout.borrow();
+            let lines = layout.lines();
+            if lines.is_empty() {
+                return;
+            }
+            layout
+                .find_line_index_by_position(position)
+                .unwrap_or(lines.len() - 1)
+                + 1
+        };
+        let scroll = self.scroll();
+        let bottom = self.bottom_scroll();
+        if line_1based < scroll {
+            self.set_scroll(line_1based as f64, false, context);
+        } else if line_1based > bottom {
+            let new_scroll = scroll + (line_1based - bottom);
+            self.set_scroll(new_scroll as f64, false, context);
         }
     }
 

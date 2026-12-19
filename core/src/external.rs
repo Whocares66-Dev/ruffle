@@ -345,6 +345,20 @@ impl<'gc> Callback<'gc> {
 
 pub trait FsCommandProvider {
     fn on_fs_command(&self, command: &str, args: &str) -> bool;
+
+    /// Called when a movie invokes `fscommand(command, args)` with access to the live
+    /// [`UpdateContext`] (for example, so Scaleform's `AdvanceFrame` can run
+    /// [`crate::Player::advance_zero_context`] synchronously).
+    ///
+    /// Defaults to calling [`Self::on_fs_command`].
+    fn on_fs_command_with_context(
+        &self,
+        _context: &mut UpdateContext<'_>,
+        command: &str,
+        args: &str,
+    ) -> bool {
+        self.on_fs_command(command, args)
+    }
 }
 
 pub struct NullFsCommandProvider;
@@ -372,7 +386,7 @@ pub struct ExternalInterface<'gc> {
     provider: Option<Rc<dyn ExternalInterfaceProvider>>,
     callbacks: BTreeMap<String, Callback<'gc>>,
     #[collect(require_static)]
-    fs_commands: Box<dyn FsCommandProvider>,
+    fs_commands: Rc<dyn FsCommandProvider>,
 }
 
 impl<'gc> ExternalInterface<'gc> {
@@ -383,7 +397,7 @@ impl<'gc> ExternalInterface<'gc> {
         Self {
             provider: provider.map(Rc::from),
             callbacks: Default::default(),
-            fs_commands,
+            fs_commands: Rc::from(fs_commands),
         }
     }
 
@@ -425,5 +439,14 @@ impl<'gc> ExternalInterface<'gc> {
 
     pub fn invoke_fs_command(&self, command: &str, args: &str) -> bool {
         self.fs_commands.on_fs_command(command, args)
+    }
+
+    pub fn invoke_fs_command_with_context(
+        context: &mut UpdateContext<'gc>,
+        command: &str,
+        args: &str,
+    ) -> bool {
+        let fs_commands = context.external_interface.fs_commands.clone();
+        fs_commands.on_fs_command_with_context(context, command, args)
     }
 }

@@ -3,6 +3,7 @@
 use crate::avm_warn;
 use crate::avm1::activation::Activation;
 use crate::avm1::error::Error;
+use crate::external::ExternalInterface;
 use crate::string::WStr;
 
 /// Parse an FSCommand URL.
@@ -18,11 +19,7 @@ pub fn handle<'gc>(
     let command = command.to_utf8_lossy();
     let args = args.to_utf8_lossy();
 
-    if !activation
-        .context
-        .external_interface
-        .invoke_fs_command(&command, &args)
-    {
+    if !ExternalInterface::invoke_fs_command_with_context(activation.context, &command, &args) {
         avm_warn!(activation, "Unhandled FSCommand: {}", command);
     }
     Ok(())

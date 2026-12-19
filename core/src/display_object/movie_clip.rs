@@ -5215,7 +5215,7 @@ impl<'gc> MovieClip<'gc> {
         }
 
         if let Some(masker) = self.masker()
-            && !masker.hit_test_shape(context, point, HitTestOptions::SKIP_INVISIBLE)
+            && !masker.hit_test_shape(context, point, HitTestOptions::SKIP_MASK)
         {
             return ScaleformPick::None;
         }
@@ -5260,8 +5260,6 @@ impl<'gc> MovieClip<'gc> {
                         if mask_covers_shape {
                             shape_depth = None;
                         }
-                    } else if mask_covers_entity {
-                        return ScaleformPick::Entity(entity.unwrap().0);
                     }
                 }
                 continue;
