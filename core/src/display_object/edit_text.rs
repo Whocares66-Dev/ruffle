@@ -70,6 +70,27 @@ pub enum AutoSizeMode {
     Right,
 }
 
+/// Scaleform's `TextField.textAutoSize` mode (`GFxTextDocView::ViewTextAutoSize`).
+#[derive(Copy, Clone, Collect, Debug, Default, PartialEq, Eq)]
+#[collect(no_drop)]
+pub enum TextAutoSize {
+    #[default]
+    None,
+    Shrink,
+    Fit,
+}
+
+/// Scaleform's `TextField.verticalAlign` mode (`GFxTextDocView::ViewVAlignment`).
+#[derive(Copy, Clone, Collect, Debug, Default, PartialEq, Eq)]
+#[collect(no_drop)]
+pub enum VerticalAlign {
+    #[default]
+    None,
+    Top,
+    Center,
+    Bottom,
+}
+
 /// A dynamic text field.
 /// The text in this text field can be changed dynamically.
 /// It may be selectable or editable by the user, depending on the text field properties.
@@ -188,6 +209,18 @@ pub struct EditTextData<'gc> {
     /// changes, and in what direction the added or removed width should
     /// apply.
     autosize: Cell<AutoSizeMode>,
+
+    /// Scaleform's `TextField.textAutoSize` (`"none"`, `"shrink"`, `"fit"`).
+    text_auto_size: Cell<TextAutoSize>,
+
+    /// Scaleform's `TextField.verticalAlign` (`"none"`, `"top"`, `"center"`, `"bottom"`).
+    vertical_align: Cell<VerticalAlign>,
+
+    /// Computed uniform scale factor from `text_auto_size` (`1.0` when inactive).
+    text_auto_size_scale: Cell<f32>,
+
+    /// Computed vertical alignment offset in local twips (`Twips::ZERO` when inactive).
+    vertical_align_offset: Cell<Twips>,
 
     /// Indicates if the text is scrollable using the mouse wheel.
     mouse_wheel_enabled: Cell<bool>,
@@ -345,6 +378,10 @@ impl<'gc> EditText<'gc> {
                 bounds: Cell::new(*swf_tag.bounds()),
                 autosize_lazy_bounds: Cell::new(None),
                 autosize: Cell::new(autosize),
+                text_auto_size: Cell::new(TextAutoSize::None),
+                vertical_align: Cell::new(VerticalAlign::None),
+                text_auto_size_scale: Cell::new(1.0),
+                vertical_align_offset: Cell::new(Twips::ZERO),
                 variable: Lock::new(variable),
                 bound_display_object: Lock::new(None),
                 class: Lock::new(None),
@@ -801,14 +838,39 @@ impl<'gc> EditText<'gc> {
         m.d / m.a
     }
 
+    pub fn text_auto_size(self) -> TextAutoSize {
+        self.0.text_auto_size.get()
+    }
+
+    pub fn set_text_auto_size(self, mode: TextAutoSize, context: &mut UpdateContext<'gc>) {
+        if self.0.text_auto_size.replace(mode) != mode {
+            self.relayout(context);
+        }
+    }
+
+    pub fn vertical_align(self) -> VerticalAlign {
+        self.0.vertical_align.get()
+    }
+
+    pub fn set_vertical_align(self, align: VerticalAlign, context: &mut UpdateContext<'gc>) {
+        if self.0.vertical_align.replace(align) != align {
+            self.relayout(context);
+        }
+    }
+
     /// Returns the matrix for transforming from layout
     /// coordinate space into this object's local space.
     fn layout_to_local_matrix(self) -> Matrix {
         let bounds = self.0.bounds.get();
-        let matrix = Matrix::translate(
+        let scale = self.0.text_auto_size_scale.get();
+        let scroll_y = Twips::new((self.0.vertical_scroll_offset().get() as f32 * scale) as i32);
+        let mut matrix = Matrix::translate(
             bounds.x_min + Self::GUTTER - Twips::from_pixels(self.0.hscroll.get()),
-            bounds.y_min + Self::GUTTER - self.0.vertical_scroll_offset(),
+            bounds.y_min + Self::GUTTER + self.0.vertical_align_offset.get() - scroll_y,
         );
+        if (scale - 1.0).abs() > f32::EPSILON {
+            matrix *= Matrix::scale(scale, scale);
+        }
 
         if self.font_type() == FontType::Device {
             // Device text cannot be scaled independently in x/y.
@@ -922,9 +984,70 @@ impl<'gc> EditText<'gc> {
             is_word_wrap,
             font_type: self.0.font_type(),
         };
-        let new_layout =
+        let mut new_layout =
             html::lower_from_text_spans(&text_spans, context, layout_params, content_width);
         drop(text_spans);
+
+        // Scaleform's `TextField.textAutoSize` ("shrink"/"fit") and `verticalAlign`
+        // (`GFxTextDocView::Format` lines 2098-2195).
+        const MIN_LINE_HEIGHT_TWIPS: f32 = 120.0; // GFX_MIN_LINE_HEIGHT_FOR_AUTOSIZE = 6 px
+        let mut scale = 1.0f32;
+        let mut valign_offset = Twips::ZERO;
+        if autosize == AutoSizeMode::None {
+            let max_w = (self.local_width_to_layout_width(self.0.bounds.get().width()) - padding)
+                .max(Twips::ZERO);
+            let max_h = (self.0.bounds.get().height() - padding).max(Twips::ZERO);
+            let text_size = new_layout.text_size();
+            let mut valign = self.0.vertical_align.get();
+            let tas = self.0.text_auto_size.get();
+            if tas != TextAutoSize::None {
+                if !self.is_multiline() && valign == VerticalAlign::None {
+                    valign = VerticalAlign::Center;
+                }
+                let tw = text_size.width().get() as f32;
+                let th = text_size.height().get() as f32;
+                let mw = max_w.get() as f32;
+                let mh = max_h.get() as f32;
+                if tw > 0.0 && th > 0.0 && mw > 0.0 && mh > 0.0 {
+                    let (hscale, vscale) = match tas {
+                        TextAutoSize::Shrink => (
+                            if tw > mw { mw / tw } else { 1.0 },
+                            if th > mh { mh / th } else { 1.0 },
+                        ),
+                        TextAutoSize::Fit => (mw / tw, mh / th),
+                        TextAutoSize::None => unreachable!(),
+                    };
+                    scale = hscale.min(vscale);
+                    if (scale - 1.0).abs() > f32::EPSILON {
+                        if let Some(min_line_h) = new_layout
+                            .lines()
+                            .iter()
+                            .map(|l| l.bounds().height().get())
+                            .filter(|&h| h > 0)
+                            .min()
+                        {
+                            let min_h = min_line_h as f32;
+                            if min_h * scale < MIN_LINE_HEIGHT_TWIPS {
+                                scale = MIN_LINE_HEIGHT_TWIPS / min_h;
+                            }
+                        }
+                        new_layout.realign_for_scale(max_w, scale);
+                    }
+                }
+            }
+            if valign != VerticalAlign::None {
+                let scaled_h = Twips::new((text_size.height().get() as f32 * scale) as i32);
+                if scaled_h < max_h {
+                    valign_offset = match valign {
+                        VerticalAlign::Center => (max_h - scaled_h) / 2,
+                        VerticalAlign::Bottom => max_h - scaled_h,
+                        VerticalAlign::Top | VerticalAlign::None => Twips::ZERO,
+                    };
+                }
+            }
+        }
+        self.0.text_auto_size_scale.set(scale);
+        self.0.vertical_align_offset.set(valign_offset);
 
         unlock!(Gc::write(context.gc(), self.0), EditTextData, layout).replace(new_layout);
         // reset scroll
@@ -1253,9 +1376,11 @@ impl<'gc> EditText<'gc> {
         // [KJ] FP always displays the first visible line (sometimes masked, sometimes sticking out of bounds),
         //      culls any other line which is not fully visible; masking is always used for left/right bounds
         // TODO: also cull text that's simply out of screen, just like we cull whole DOs in render_self().
-        if origin.y() + Self::GUTTER - self.0.vertical_scroll_offset()
-            > self.0.bounds.get().height()
-        {
+        let scale = self.0.text_auto_size_scale.get();
+        let scaled_y = Twips::new((origin.y().get() as f32 * scale) as i32)
+            + self.0.vertical_align_offset.get()
+            - Twips::new((self.0.vertical_scroll_offset().get() as f32 * scale) as i32);
+        if scaled_y + Self::GUTTER > self.0.bounds.get().height() {
             return;
         }
 

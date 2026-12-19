@@ -8,7 +8,8 @@ use crate::avm1::property_decl::{
 };
 use crate::avm1::{ArrayBuilder, Attribute, Object, Value, globals};
 use crate::display_object::{
-    AutoSizeMode, EditText, TDisplayObject, TInteractiveObject, TextSelection,
+    AutoSizeMode, EditText, TDisplayObject, TInteractiveObject, TextAutoSize, TextSelection,
+    VerticalAlign,
 };
 use crate::html::TextFormat;
 use crate::string::{AvmString, WStr};
@@ -70,6 +71,8 @@ const PROTO_DECLS: StaticDeclarations = declare_static_properties! {
     "thickness" => property(tf_getter!(thickness), tf_setter!(set_thickness); VERSION_8);
     "sharpness" => property(tf_getter!(sharpness), tf_setter!(set_sharpness); VERSION_8);
     "filters" => property(tf_getter!(filters), tf_setter!(set_filters); DONT_DELETE | VERSION_8);
+    "textAutoSize" => property(tf_getter!(text_auto_size), tf_setter!(set_text_auto_size); DONT_ENUM | DONT_DELETE | VERSION_8);
+    "verticalAlign" => property(tf_getter!(vertical_align), tf_setter!(set_vertical_align); DONT_ENUM | DONT_DELETE | VERSION_8);
 };
 
 /// Defined lazily by the constructor, see
@@ -671,6 +674,65 @@ pub fn set_auto_size<'gc>(
     };
     this.set_autosize(mode, activation.context);
 
+    Ok(())
+}
+
+pub fn text_auto_size<'gc>(
+    this: EditText<'gc>,
+    activation: &mut Activation<'_, 'gc>,
+) -> Result<Value<'gc>, Error<'gc>> {
+    let mode = match this.text_auto_size() {
+        TextAutoSize::None => istr!("none"),
+        TextAutoSize::Shrink => AvmString::new_ascii_static(activation.gc(), b"shrink"),
+        TextAutoSize::Fit => AvmString::new_ascii_static(activation.gc(), b"fit"),
+    };
+    Ok(mode.into())
+}
+
+pub fn set_text_auto_size<'gc>(
+    this: EditText<'gc>,
+    activation: &mut Activation<'_, 'gc>,
+    value: Value<'gc>,
+) -> Result<(), Error<'gc>> {
+    let mode = value.coerce_to_string(activation)?;
+    if mode.eq_ignore_case(WStr::from_units(b"none")) {
+        this.set_text_auto_size(TextAutoSize::None, activation.context);
+    } else if mode.eq_ignore_case(WStr::from_units(b"shrink")) {
+        this.set_text_auto_size(TextAutoSize::Shrink, activation.context);
+    } else if mode.eq_ignore_case(WStr::from_units(b"fit")) {
+        this.set_text_auto_size(TextAutoSize::Fit, activation.context);
+    }
+    Ok(())
+}
+
+pub fn vertical_align<'gc>(
+    this: EditText<'gc>,
+    activation: &mut Activation<'_, 'gc>,
+) -> Result<Value<'gc>, Error<'gc>> {
+    let align = match this.vertical_align() {
+        VerticalAlign::None => istr!("none"),
+        VerticalAlign::Top => AvmString::new_ascii_static(activation.gc(), b"top"),
+        VerticalAlign::Center => istr!("center"),
+        VerticalAlign::Bottom => AvmString::new_ascii_static(activation.gc(), b"bottom"),
+    };
+    Ok(align.into())
+}
+
+pub fn set_vertical_align<'gc>(
+    this: EditText<'gc>,
+    activation: &mut Activation<'_, 'gc>,
+    value: Value<'gc>,
+) -> Result<(), Error<'gc>> {
+    let align = value.coerce_to_string(activation)?;
+    if align.eq_ignore_case(WStr::from_units(b"none")) {
+        this.set_vertical_align(VerticalAlign::None, activation.context);
+    } else if align.eq_ignore_case(WStr::from_units(b"top")) {
+        this.set_vertical_align(VerticalAlign::Top, activation.context);
+    } else if align.eq_ignore_case(WStr::from_units(b"center")) {
+        this.set_vertical_align(VerticalAlign::Center, activation.context);
+    } else if align.eq_ignore_case(WStr::from_units(b"bottom")) {
+        this.set_vertical_align(VerticalAlign::Bottom, activation.context);
+    }
     Ok(())
 }
 

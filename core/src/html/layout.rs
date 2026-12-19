@@ -420,6 +420,7 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
             last_box.last_in_line = true;
         }
 
+        let align = self.effective_alignment();
         self.lines.push(LayoutLine {
             index: self.current_line_index,
             bounds,
@@ -429,6 +430,7 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
             ascent: self.max_ascent,
             descent: self.max_descent,
             leading: self.max_leading,
+            align,
         });
         self.current_line_index += 1;
 
@@ -948,6 +950,41 @@ impl<'gc> Layout<'gc> {
         &self.lines
     }
 
+    /// Re-centers and right-aligns lines after Scaleform `textAutoSize` scales the layout by
+    /// `scale` inside `max_width` (`GFxTextDocView::Format` `NeedRecenterLines`).
+    pub fn realign_for_scale(&mut self, max_width: Twips, scale: f32) {
+        if scale <= 0.0 || (scale - 1.0).abs() <= f32::EPSILON {
+            return;
+        }
+        let effective_width = Twips::from_pixels(max_width.to_pixels() / f64::from(scale));
+        let mut union: Option<BoxBounds<Twips>> = None;
+        for line in &mut self.lines {
+            let new_x = match line.align {
+                swf::TextAlign::Center => {
+                    ((effective_width - line.bounds.width()) / 2).max(Twips::ZERO)
+                }
+                swf::TextAlign::Right => (effective_width - line.bounds.width()).max(Twips::ZERO),
+                swf::TextAlign::Left | swf::TextAlign::Justify => line.bounds.offset_x(),
+            };
+            let dx = new_x - line.bounds.offset_x();
+            if dx != Twips::ZERO {
+                let shift = Position::from((dx, Twips::ZERO));
+                line.bounds += shift;
+                for b in &mut line.boxes {
+                    b.bounds += shift;
+                }
+            }
+            if let Some(b) = &mut union {
+                *b += line.bounds;
+            } else {
+                union = Some(line.bounds);
+            }
+        }
+        if let Some(b) = union {
+            self.bounds = b;
+        }
+    }
+
     pub fn boxes_iter(&self) -> LayoutBoxIter<'_, 'gc> {
         LayoutBoxIter {
             lines_iter: self.lines.iter(),
@@ -1047,6 +1084,10 @@ pub struct LayoutLine<'gc> {
 
     /// Layout boxes contained within this line.
     boxes: Vec<LayoutBox<'gc>>,
+
+    /// Horizontal alignment of this line (used when re-centering after `textAutoSize` scaling).
+    #[collect(require_static)]
+    align: swf::TextAlign,
 }
 
 impl<'gc> LayoutLine<'gc> {
