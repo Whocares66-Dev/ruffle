@@ -1487,28 +1487,29 @@ impl<'gc> EditText<'gc> {
         if let LayoutContent::Image {
             bitmap: Some(bitmap),
             size,
-            spacing,
             ..
         } = lbox.content()
         {
-            self.render_image(context, bitmap, (size.width(), size.height()), *spacing);
+            self.render_image(context, bitmap, (size.width(), size.height()));
         }
 
         context.transform_stack.pop();
     }
 
-    /// Render the bitmap of an `<img>`, scaled to `size`, inside its box
-    /// (the transform stack is at the box's corner, `spacing` is the space
-    /// the box leaves around the image).
+    /// Render the bitmap of an `<img>`, scaled to `size`, at its layout box's origin
+    /// (the transform stack is already positioned at `(x, baseline - ascent)`).
     fn render_image(
         self,
         context: &mut RenderContext<'_, 'gc>,
         bitmap: &BitmapCharacter<'gc>,
         (width, height): (Twips, Twips),
-        (hspace, vspace): (Twips, Twips),
     ) {
         let natural = bitmap.compressed().size();
-        if natural.width == 0 || natural.height == 0 {
+        if natural.width == 0
+            || natural.height == 0
+            || width <= Twips::ZERO
+            || height <= Twips::ZERO
+        {
             return;
         }
         let Ok(handle) = bitmap.bitmap_handle(context.renderer) else {
@@ -1519,8 +1520,8 @@ impl<'gc> EditText<'gc> {
             matrix: Matrix::create_box(
                 width.to_pixels() as f32 / natural.width as f32,
                 height.to_pixels() as f32 / natural.height as f32,
-                hspace,
-                vspace,
+                Twips::ZERO,
+                Twips::ZERO,
             ),
             ..Default::default()
         });

@@ -164,7 +164,13 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
             return;
         }
 
-        self.newspan(span);
+        // If the line so far contains only image(s) and this span begins with a
+        // line break, let `newline` flush the image-only line before adopting
+        // this text span's font metrics for the next line.
+        let starts_with_newline = matches!(span_text.get(0), Some(0x0A | 0x0D));
+        if !(self.line_span_is_image && starts_with_newline) {
+            self.newspan(span);
+        }
 
         let params = EvalParameters::from_span(span);
 
@@ -312,12 +318,15 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
 
         let mut line_size_bounds = None;
         let mut box_count: i32 = 0;
+        let mut has_image = false;
         for linebox in self.boxes.iter_mut() {
+            if linebox.is_image() {
+                has_image = true;
+            }
             // An image takes up its whole box; only text has trailing spaces.
             if let Some((text, _tf, font_set, params)) = linebox.as_renderable_text(self.text) {
                 // Flash ignores trailing spaces when aligning lines, so should we
-                if self.movie.version() >= 8
-                    && self.current_line_span.align != swf::TextAlign::Left
+                if self.movie.version() >= 8 && self.current_line_span.align != swf::TextAlign::Left
                 {
                     linebox.bounds = linebox
                         .bounds
@@ -380,6 +389,21 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
         line_size_bounds +=
             Position::from((left_adjustment + align_adjustment, baseline_adjustment));
 
+        if has_image {
+            // An image with positive `vspace` can sit wholly above the baseline
+            // (negative descent), or with large negative `vspace` wholly below it
+            // (negative ascent). Ensure the line bounds still cover the full GFx
+            // line height (`max_ascent + max_descent`).
+            let line_top = self.cursor.y();
+            let line_bottom = line_top + self.max_ascent + self.max_descent;
+            line_size_bounds = BoxBounds::from(Rectangle {
+                x_min: line_size_bounds.offset_x(),
+                x_max: line_size_bounds.extent_x(),
+                y_min: line_size_bounds.offset_y().min(line_top),
+                y_max: line_size_bounds.extent_y().max(line_bottom),
+            });
+        }
+
         if self.current_line_index == 0 {
             // The very first line always gets the leading.
             line_size_bounds += Size::from((Twips::ZERO, self.max_leading));
@@ -404,10 +428,21 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
         let mut boxes = mem::take(&mut self.boxes);
         let first_box = boxes.first().unwrap();
         let start = first_box.start();
-        let bounds = boxes
+        let has_image = boxes.iter().any(|b| b.is_image());
+        let mut bounds = boxes
             .iter()
             .filter(|b| b.is_text_box() || b.is_image())
             .fold(first_box.bounds, |bounds, b| bounds + b.bounds);
+        if has_image {
+            let line_top = self.cursor.y();
+            let line_bottom = line_top + self.max_ascent + self.max_descent;
+            bounds = BoxBounds::from(Rectangle {
+                x_min: bounds.offset_x(),
+                x_max: bounds.extent_x(),
+                y_min: bounds.offset_y().min(line_top),
+                y_max: bounds.extent_y().max(line_bottom),
+            });
+        }
 
         // Update last line's end position to take into account the delimiter.
         // It's easier to do it here, but maybe after some refactors this update
@@ -469,6 +504,11 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
 
         self.is_first_line = end_of_para;
         self.has_line_break = true;
+
+        if self.line_span_is_image && span.image.is_none() {
+            self.current_line_span = span.clone();
+            self.line_span_is_image = false;
+        }
 
         let font_size = Twips::from_pixels(self.current_line_span.font.size);
         let metrics = self.font_set.unwrap().metrics();
@@ -712,22 +752,27 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
         self.append_box(new_box);
     }
 
-    /// Lay out an `<img>` of HTML text as Scaleform GFx does: a box in the
-    /// flow of the line, standing on the baseline, so the line grows to hold it.
+    /// Scaleform GFx adds 40 twips (2 px) after each inline image's advance
+    /// (`GFxTextDocView.cpp:1770`: `GlyphAdvance = GlyphWidth + 40.f`).
+    const IMAGE_ADVANCE_GAP: Twips = Twips::new(40);
+
+    /// Lay out an `<img>` of HTML text as Scaleform GFx does
+    /// (`GFxEditTextCharacter::ProcessImageTags` `0x00923710` & `GFxTextDocView.cpp:1766-1810`):
     ///
-    /// `hspace` and `vspace` are the space that surrounds the image, shared
-    /// between its two sides (the tooltips' header rule has `vspace="12"`, six
-    /// above it and six below). A negative value takes room from the line:
-    /// the coins of a money amount have `vspace="-10"`, which keeps a coin
-    /// taller than the digits from pushing them down.
-    ///
-    /// The image is the bitmap the movie exports as `src`; its size is the
-    /// `width` and `height` attributes, or the bitmap's own (when only one is
-    /// given, the other keeps the bitmap's proportions).
-    ///
-    /// TODO Flash Player floats an image with `align="left"` or `"right"`
-    /// beside the text instead of placing it in the line; those are laid out
-    /// in the line here too.
+    /// - `screenWidth` / `screenHeight` default to the bitmap's natural size and are overridden
+    ///   independently by positive `width` / `height` attributes (omitting one keeps the other's
+    ///   natural dimension).
+    /// - `baseLineY = origHeight - 1px + vspace` (in twips, `1px = 20 twips`). With vertical
+    ///   scale `sy = screenHeight / origHeight` (when `origHeight > 0`), `ascent = baseLineY * sy`
+    ///   and `descent = screenHeight - ascent` (`= (1px - vspace) * sy`). When the bitmap is
+    ///   missing (`origHeight == 0`), GFx leaves the image matrix identity (`ascent = 0`,
+    ///   `descent = screenHeight`).
+    /// - The image box sits at `(cursor.x, cursor.y - ascent)` with size `(screenWidth, screenHeight)`.
+    ///   Line `max_ascent` grows to `ascent` and `max_descent` grows to `descent` (each starting
+    ///   from `0` on an image-led line, so negative values do not pull line metrics below zero).
+    /// - `hspace` is parsed for `htmlText` round-tripping but does not widen or shift the box.
+    /// - Word wrap tests against `screenWidth`, while the cursor advances by `screenWidth + 40`
+    ///   twips (2 px) for the next glyph on the line.
     fn lay_out_image(&mut self, start: usize, span: &TextSpan, image: &TextSpanImage) {
         let bitmap = self.context.get_bitmap_for_image(self.movie, &image.src);
         let (natural_width, natural_height) = bitmap
@@ -737,49 +782,51 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
             })
             .unwrap_or_default();
 
-        let valid = |value: Option<f64>| value.filter(|v| v.is_finite() && *v >= 0.0);
-        let (width, height) = match (valid(image.width), valid(image.height)) {
-            (Some(width), Some(height)) => (width, height),
-            (Some(width), None) if natural_width > 0.0 => {
-                (width, width * natural_height / natural_width)
-            }
-            (None, Some(height)) if natural_height > 0.0 => {
-                (height * natural_width / natural_height, height)
-            }
-            (width, height) => (
-                width.unwrap_or(natural_width),
-                height.unwrap_or(natural_height),
-            ),
-        };
-        let space = |value: Option<f64>| {
-            Twips::from_pixels(value.filter(|v| v.is_finite()).unwrap_or_default() / 2.0)
-        };
-        let hspace = space(image.hspace);
-        let vspace = space(image.vspace);
-        let size = Size::from((Twips::from_pixels(width), Twips::from_pixels(height)));
-        let outer_width = (size.width() + hspace * 2).max(Twips::ZERO);
+        let positive = |value: Option<f64>| value.filter(|v| v.is_finite() && *v > 0.0);
+        let screen_width_px = positive(image.width).unwrap_or(natural_width);
+        let screen_height_px = positive(image.height).unwrap_or(natural_height);
+        let vspace_px = image.vspace.filter(|v| v.is_finite()).unwrap_or_default();
+
+        let screen_width = Twips::from_pixels(screen_width_px);
+        let screen_height = Twips::from_pixels(screen_height_px);
+        let size = Size::from((screen_width, screen_height));
 
         // An image that does not fit in what is left of the line begins the next one.
         if self.is_word_wrap && !self.is_start_of_line() {
             let (line_width, offset) = self.wrap_dimensions(span);
-            if offset + outer_width > line_width {
+            if offset + screen_width > line_width {
                 self.newline(start, span, false);
             }
         }
 
-        // The box, with its space, stands on the baseline.
-        let height = (size.height() + vspace * 2).max(Twips::ZERO);
+        let ascent = if natural_height > 0.0 {
+            let base_line_y_px = natural_height - 1.0 + vspace_px;
+            let scale_y = screen_height_px / natural_height;
+            Twips::from_pixels(base_line_y_px * scale_y)
+        } else {
+            Twips::ZERO
+        };
+        let descent = screen_height - ascent;
 
-        self.newspan(span);
-        self.max_ascent = self.max_ascent.max(height);
+        let leading = Twips::from_pixels(span.leading);
+        if self.is_start_of_line() {
+            self.current_line_span = span.clone();
+            self.line_span_is_image = true;
+            self.max_font_size = Twips::ZERO;
+            self.max_ascent = Twips::ZERO;
+            self.max_descent = Twips::ZERO;
+            self.max_leading = leading;
+        } else {
+            self.max_leading = self.max_leading.max(leading);
+        }
+        self.max_ascent = self.max_ascent.max(ascent);
+        self.max_descent = self.max_descent.max(descent);
 
-        let mut new_box = LayoutBox::from_image(start, start + 1, bitmap, size, (hspace, vspace));
-        new_box.bounds = BoxBounds::from_position_and_size(
-            self.cursor - (Twips::ZERO, height).into(),
-            Size::from((outer_width, height)),
-        );
+        let mut new_box = LayoutBox::from_image(start, start + 1, bitmap, size);
+        new_box.bounds =
+            BoxBounds::from_position_and_size(self.cursor - (Twips::ZERO, ascent).into(), size);
 
-        self.cursor += (outer_width, Twips::ZERO).into();
+        self.cursor += (screen_width + Self::IMAGE_ADVANCE_GAP, Twips::ZERO).into();
         self.append_box(new_box);
     }
 
@@ -1278,7 +1325,8 @@ pub enum LayoutContent<'gc> {
 
     /// A layout box containing the image of an `<img>` tag.
     ///
-    /// The box's bounds hold the image with its `hspace` and `vspace` around it.
+    /// The box's bounds match the drawn image rectangle `(screenWidth, screenHeight)`
+    /// positioned relative to the line's baseline per Scaleform GFx.
     Image {
         /// The start position of the image's placeholder character in the text (inclusive).
         start: usize,
@@ -1292,10 +1340,6 @@ pub enum LayoutContent<'gc> {
         /// The size the bitmap is drawn at.
         #[collect(require_static)]
         size: Size<Twips>,
-
-        /// The horizontal and vertical space on each side of the image.
-        #[collect(require_static)]
-        spacing: (Twips, Twips),
     },
 
     /// A layout box containing a drawing.
@@ -1390,7 +1434,6 @@ impl<'gc> LayoutBox<'gc> {
         end: usize,
         bitmap: Option<Gc<'gc, BitmapCharacter<'gc>>>,
         size: Size<Twips>,
-        spacing: (Twips, Twips),
     ) -> Self {
         Self {
             bounds: Default::default(),
@@ -1399,7 +1442,6 @@ impl<'gc> LayoutBox<'gc> {
                 end,
                 bitmap,
                 size,
-                spacing,
             },
             last_in_line: false,
         }
@@ -1532,8 +1574,7 @@ impl<'gc> LayoutBox<'gc> {
         // The placeholder character of an image is the whole box.
         if let LayoutContent::Image { .. } = &self.content {
             let origin_x = self.bounds().origin().x();
-            return (relative_position == 0)
-                .then(|| (origin_x, origin_x + self.bounds().width()));
+            return (relative_position == 0).then(|| (origin_x, origin_x + self.bounds().width()));
         }
 
         let LayoutContent::Text { char_end_pos, .. } = &self.content else {
