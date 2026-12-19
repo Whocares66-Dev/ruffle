@@ -41,8 +41,15 @@ impl NullRenderer {
 }
 
 #[derive(Clone, Debug)]
-struct NullBitmapHandle;
-impl BitmapHandleImpl for NullBitmapHandle {}
+struct NullBitmapHandle {
+    width: u32,
+    height: u32,
+}
+impl BitmapHandleImpl for NullBitmapHandle {
+    fn size(&self) -> Option<(u32, u32)> {
+        Some((self.width, self.height))
+    }
+}
 
 #[derive(Clone, Debug)]
 struct NullShapeHandle;
@@ -80,8 +87,11 @@ impl RenderBackend for NullRenderer {
         _cache_entries: Vec<BitmapCacheEntry>,
     ) {
     }
-    fn register_bitmap(&mut self, _bitmap: Bitmap<'_>) -> Result<BitmapHandle, Error> {
-        Ok(BitmapHandle(Arc::new(NullBitmapHandle)))
+    fn register_bitmap(&mut self, bitmap: Bitmap<'_>) -> Result<BitmapHandle, Error> {
+        Ok(BitmapHandle(Arc::new(NullBitmapHandle {
+            width: bitmap.width(),
+            height: bitmap.height(),
+        })))
     }
 
     fn update_texture(
@@ -138,9 +148,12 @@ impl RenderBackend for NullRenderer {
 
     fn create_empty_texture(
         &mut self,
-        _width: NonZeroU32,
-        _height: NonZeroU32,
+        width: NonZeroU32,
+        height: NonZeroU32,
     ) -> Result<BitmapHandle, Error> {
-        Ok(BitmapHandle(Arc::new(NullBitmapHandle)))
+        Ok(BitmapHandle(Arc::new(NullBitmapHandle {
+            width: width.get(),
+            height: height.get(),
+        })))
     }
 }

@@ -47,7 +47,11 @@ mod mesh;
 mod shaders;
 mod surface;
 
-impl BitmapHandleImpl for Texture {}
+impl BitmapHandleImpl for Texture {
+    fn size(&self) -> Option<(u32, u32)> {
+        Some((self.texture.width(), self.texture.height()))
+    }
+}
 
 pub fn as_texture(handle: &BitmapHandle) -> &Texture {
     <dyn Any>::downcast_ref(&*handle.0).unwrap()

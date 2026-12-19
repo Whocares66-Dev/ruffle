@@ -22,7 +22,12 @@ impl PartialEq for BitmapHandle {
     }
 }
 
-pub trait BitmapHandleImpl: Any + Debug {}
+pub trait BitmapHandleImpl: Any + Debug {
+    /// Returns the texture's `(width, height)` in pixels when known by the backend.
+    fn size(&self) -> Option<(u32, u32)> {
+        None
+    }
+}
 
 /// Info returned by the `register_bitmap` methods.
 #[derive(Clone, Debug)]

@@ -3528,3 +3528,481 @@ mod frame_pacing_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod scaleform_parity_tests {
+    use super::*;
+    use crate::backend::ui::{
+        DialogResultFuture, FileFilter, FontDefinition, FullscreenError, LanguageIdentifier,
+        MouseCursor, MultiDialogResultFuture, NullUiBackend,
+    };
+    use crate::display_object::{TextAutoSize, TextSelection, VerticalAlign};
+    use crate::events::TextControlCode;
+    use crate::font::FontQuery;
+    use std::cell::Cell;
+    use swf::avm1::types::{Action, GetUrl, Value as AvmValue};
+    use swf::{
+        Compression, FillStyle, Fixed8, Header, PlaceObject, PlaceObjectAction, PointDelta, Shape,
+        ShapeFlag, ShapeRecord, ShapeStyles, Sprite, StyleChangeData, SwfStr, Tag, write_swf,
+    };
+    use url::Url;
+
+    fn compile_script(f: impl FnOnce(&mut swf::avm1::write::Writer<&mut Vec<u8>>)) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut writer = swf::avm1::write::Writer::new(&mut out);
+            f(&mut writer);
+        }
+        out.push(0);
+        out
+    }
+
+    fn rect_shape(id: u16, w: i32, h: i32) -> Tag<'static> {
+        let tw = Twips::from_pixels_i32(w);
+        let th = Twips::from_pixels_i32(h);
+        Tag::DefineShape(Box::new(Shape {
+            version: 1,
+            id,
+            shape_bounds: Rectangle {
+                x_min: Twips::ZERO,
+                x_max: tw,
+                y_min: Twips::ZERO,
+                y_max: th,
+            },
+            edge_bounds: Rectangle::default(),
+            flags: ShapeFlag::empty(),
+            styles: ShapeStyles {
+                fill_styles: vec![FillStyle::Color(Color::WHITE)],
+                line_styles: vec![],
+            },
+            shape: vec![
+                ShapeRecord::StyleChange(Box::new(StyleChangeData {
+                    move_to: Some(Point::new(Twips::ZERO, Twips::ZERO)),
+                    fill_style_0: None,
+                    fill_style_1: Some(1),
+                    line_style: None,
+                    new_styles: None,
+                })),
+                ShapeRecord::StraightEdge {
+                    delta: PointDelta::new(tw, Twips::ZERO),
+                },
+                ShapeRecord::StraightEdge {
+                    delta: PointDelta::new(Twips::ZERO, th),
+                },
+                ShapeRecord::StraightEdge {
+                    delta: PointDelta::new(-tw, Twips::ZERO),
+                },
+                ShapeRecord::StraightEdge {
+                    delta: PointDelta::new(Twips::ZERO, -th),
+                },
+            ],
+        }))
+    }
+
+    fn place(id: u16, depth: u16, name: Option<&'static str>) -> Tag<'static> {
+        Tag::PlaceObject(Box::new(PlaceObject {
+            version: 2,
+            action: PlaceObjectAction::Place(id),
+            depth,
+            matrix: None,
+            color_transform: None,
+            ratio: None,
+            name: name.map(SwfStr::from_utf8_str),
+            clip_depth: None,
+            class_name: None,
+            filters: None,
+            background_color: None,
+            blend_mode: None,
+            clip_actions: None,
+            has_image: false,
+            is_bitmap_cached: None,
+            is_visible: None,
+            amf_data: None,
+        }))
+    }
+
+    fn build_swf(w: i32, h: i32, tags: &[Tag<'_>]) -> Vec<u8> {
+        let header = Header {
+            compression: Compression::None,
+            version: 8,
+            stage_size: Rectangle {
+                x_min: Twips::ZERO,
+                x_max: Twips::from_pixels_i32(w),
+                y_min: Twips::ZERO,
+                y_max: Twips::from_pixels_i32(h),
+            },
+            frame_rate: Fixed8::from_f32(30.0),
+            num_frames: 1,
+        };
+        let mut out = Vec::new();
+        write_swf(&header, tags, &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn preserve_empty_external_strings_skips_swf8_null_coercion() {
+        struct EchoProvider;
+        impl ExternalInterfaceProvider for EchoProvider {
+            fn call_method(
+                &self,
+                _context: &mut UpdateContext<'_>,
+                _name: &str,
+                _args: &[ExternalValue],
+            ) -> ExternalValue {
+                ExternalValue::String(String::new())
+            }
+            fn on_callback_available(&self, _name: &str) {}
+            fn get_id(&self) -> Option<String> {
+                None
+            }
+        }
+
+        let make = |preserve: bool| {
+            let player = PlayerBuilder::new()
+                .with_movie(SwfMovieData::empty(8, None))
+                .with_external_interface(Box::new(EchoProvider))
+                .with_preserve_empty_external_strings(preserve)
+                .with_autoplay(true)
+                .build();
+            let mut p = player.lock().unwrap();
+            p.preload(&mut ExecutionLimit::none());
+            p.run_frame();
+            p.mutate_with_update_context(|ctx| {
+                let root = ctx.stage.root_clip().unwrap();
+                let mut act = Activation::from_nothing(
+                    ctx,
+                    ActivationIdentifier::root("[test]"),
+                    root,
+                );
+                let v = ExternalValue::String(String::new()).into_avm1(&mut act);
+                v.coerce_to_string(&mut act).unwrap().to_string()
+            })
+        };
+
+        assert_eq!(make(false), "null");
+        assert_eq!(make(true), "");
+    }
+
+    #[test]
+    fn hit_test_disable_and_scaleform_picking_match_gfx() {
+        let sprite = |id: u16, shape_id: u16| {
+            Tag::DefineSprite(Sprite {
+                id,
+                num_frames: 1,
+                tags: vec![place(shape_id, 1, None), Tag::ShowFrame],
+            })
+        };
+        let swf = build_swf(
+            100,
+            100,
+            &[
+                rect_shape(1, 50, 50),
+                rect_shape(2, 50, 50),
+                sprite(10, 1),
+                sprite(11, 2),
+                place(10, 1, Some("bottom")),
+                place(11, 2, Some("top")),
+                Tag::ShowFrame,
+            ],
+        );
+        let movie =
+            SwfMovieData::from_data(&swf, "file:///test.swf".to_string(), None, None).unwrap();
+        let player = PlayerBuilder::new()
+            .with_movie(movie)
+            .with_viewport_dimensions(100, 100, 1.0)
+            .with_autoplay(true)
+            .build();
+        let mut p = player.lock().unwrap();
+        p.preload(&mut ExecutionLimit::none());
+        p.run_frame();
+
+        p.set_mouse_in_stage(true);
+        p.handle_event(PlayerEvent::MouseMove { x: 25.0, y: 25.0 });
+        assert!(p.hit_test_stage(25.0, 25.0));
+        assert!(!p.hit_test_stage(80.0, 80.0));
+        assert_eq!(p.top_most_entity_path(true).as_deref(), Some("_level0.top"));
+        assert_eq!(p.top_most_entity_target(true).as_deref(), Some("/top"));
+
+        // Setting hitTestDisable on `top` lets picking pass straight through to `bottom`.
+        p.mutate_with_update_context(|ctx| {
+            let root = ctx.stage.root_clip().unwrap().as_movie_clip().unwrap();
+            let top = root.child_by_name(crate::string::WStr::from_units(b"top"), false).unwrap();
+            top.set_hit_test_disable(true);
+        });
+        assert_eq!(p.top_most_entity_path(true).as_deref(), Some("_level0.bottom"));
+        assert_eq!(p.top_most_entity_target(true).as_deref(), Some("/bottom"));
+        assert!(p.hit_test_stage(25.0, 25.0));
+
+        // Disabling `bottom` as well leaves no hit at (25, 25).
+        p.mutate_with_update_context(|ctx| {
+            let root = ctx.stage.root_clip().unwrap().as_movie_clip().unwrap();
+            let bottom = root
+                .child_by_name(crate::string::WStr::from_units(b"bottom"), false)
+                .unwrap();
+            bottom.set_hit_test_disable(true);
+        });
+        assert!(!p.hit_test_stage(25.0, 25.0));
+        assert_eq!(p.top_most_entity_path(true), None);
+    }
+
+    #[test]
+    fn fscommand_with_context_and_advance_zero_drain_actions() {
+        struct ContextFs {
+            saw_advance: Arc<Cell<usize>>,
+        }
+        impl FsCommandProvider for ContextFs {
+            fn on_fs_command(&self, _command: &str, _args: &str) -> bool {
+                false
+            }
+            fn on_fs_command_with_context(
+                &self,
+                context: &mut UpdateContext<'_>,
+                command: &str,
+                _args: &str,
+            ) -> bool {
+                if command == "AdvanceFrame" {
+                    self.saw_advance.set(self.saw_advance.get() + 1);
+                    Player::advance_zero_context(context);
+                    return true;
+                }
+                false
+            }
+        }
+
+        let script = compile_script(|w| {
+            w.write_action(&Action::GetUrl(GetUrl {
+                url: SwfStr::from_utf8_str("FSCommand:AdvanceFrame"),
+                target: SwfStr::from_utf8_str(""),
+            }))
+            .unwrap();
+        });
+        let swf = build_swf(80, 60, &[Tag::DoAction(&script), Tag::ShowFrame]);
+        let movie =
+            SwfMovieData::from_data(&swf, "file:///fs.swf".to_string(), None, None).unwrap();
+        let saw = Arc::new(Cell::new(0));
+        let player = PlayerBuilder::new()
+            .with_movie(movie)
+            .with_fs_commands(Box::new(ContextFs {
+                saw_advance: saw.clone(),
+            }))
+            .with_autoplay(true)
+            .build();
+        let mut p = player.lock().unwrap();
+        p.preload(&mut ExecutionLimit::none());
+        p.run_frame();
+        assert_eq!(saw.get(), 1);
+        let frame_before = p.current_frame();
+        p.advance_zero();
+        assert_eq!(p.current_frame(), frame_before);
+    }
+
+    #[test]
+    fn sync_movie_load_populates_clip_dimensions_immediately() {
+        struct SyncUi {
+            inner: NullUiBackend,
+            child_swf: Vec<u8>,
+        }
+        impl UiBackend for SyncUi {
+            fn mouse_visible(&self) -> bool {
+                self.inner.mouse_visible()
+            }
+            fn set_mouse_visible(&mut self, v: bool) {
+                self.inner.set_mouse_visible(v);
+            }
+            fn set_mouse_cursor(&mut self, c: MouseCursor) {
+                self.inner.set_mouse_cursor(c);
+            }
+            fn clipboard_content(&mut self) -> String {
+                self.inner.clipboard_content()
+            }
+            fn set_clipboard_content(&mut self, c: String) {
+                self.inner.set_clipboard_content(c);
+            }
+            fn set_fullscreen(&mut self, f: bool) -> Result<(), FullscreenError> {
+                self.inner.set_fullscreen(f)
+            }
+            fn display_root_movie_download_failed_message(&self, i: bool, e: String) {
+                self.inner.display_root_movie_download_failed_message(i, e);
+            }
+            fn message(&self, m: &str) {
+                self.inner.message(m);
+            }
+            fn open_virtual_keyboard(&self) {
+                self.inner.open_virtual_keyboard();
+            }
+            fn close_virtual_keyboard(&self) {
+                self.inner.close_virtual_keyboard();
+            }
+            fn language(&self) -> LanguageIdentifier {
+                self.inner.language()
+            }
+            fn display_unsupported_video(&self, u: Url) {
+                self.inner.display_unsupported_video(u);
+            }
+            fn load_device_font(&self, q: &FontQuery, r: &mut dyn FnMut(FontDefinition)) {
+                self.inner.load_device_font(q, r);
+            }
+            fn sort_device_fonts(
+                &self,
+                q: &FontQuery,
+                r: &mut dyn FnMut(FontDefinition),
+            ) -> Vec<FontQuery> {
+                self.inner.sort_device_fonts(q, r)
+            }
+            fn display_file_open_dialog(&mut self, f: Vec<FileFilter>) -> Option<DialogResultFuture> {
+                self.inner.display_file_open_dialog(f)
+            }
+            fn display_file_open_dialog_multiple(
+                &mut self,
+                f: Vec<FileFilter>,
+            ) -> Option<MultiDialogResultFuture> {
+                self.inner.display_file_open_dialog_multiple(f)
+            }
+            fn display_file_save_dialog(
+                &mut self,
+                n: String,
+                t: String,
+            ) -> Option<DialogResultFuture> {
+                self.inner.display_file_save_dialog(n, t)
+            }
+            fn close_file_dialog(&mut self) {
+                self.inner.close_file_dialog();
+            }
+            fn load_sync_movie(&self, url: &str) -> Option<(String, Vec<u8>)> {
+                (url == "img://icon.dds").then(|| (url.to_string(), self.child_swf.clone()))
+            }
+        }
+
+        let child_swf = build_swf(32, 24, &[rect_shape(1, 32, 24), place(1, 1, None), Tag::ShowFrame]);
+        // _root.createEmptyMovieClip("holder", 1); _root.holder.loadMovie("img://icon.dds");
+        // _root.loaded_w = _root.holder._width; _root.loaded_h = _root.holder._height;
+        let s = |t: &'static str| AvmValue::Str(SwfStr::from_utf8_str(t));
+        let root_script = compile_script(|w| {
+            w.write_push(&[AvmValue::Int(1), s("holder"), AvmValue::Int(2), s("_root")])
+                .unwrap();
+            w.write_action(&Action::GetVariable).unwrap();
+            w.write_push(&[s("createEmptyMovieClip")]).unwrap();
+            w.write_action(&Action::CallMethod).unwrap();
+            w.write_action(&Action::Pop).unwrap();
+            w.write_push(&[s("img://icon.dds"), AvmValue::Int(1), s("_root")])
+                .unwrap();
+            w.write_action(&Action::GetVariable).unwrap();
+            w.write_push(&[s("holder")]).unwrap();
+            w.write_action(&Action::GetMember).unwrap();
+            w.write_push(&[s("loadMovie")]).unwrap();
+            w.write_action(&Action::CallMethod).unwrap();
+            w.write_action(&Action::Pop).unwrap();
+            w.write_push(&[s("_root")]).unwrap();
+            w.write_action(&Action::GetVariable).unwrap();
+            w.write_push(&[s("loaded_w"), s("_root")]).unwrap();
+            w.write_action(&Action::GetVariable).unwrap();
+            w.write_push(&[s("holder")]).unwrap();
+            w.write_action(&Action::GetMember).unwrap();
+            w.write_push(&[s("_width")]).unwrap();
+            w.write_action(&Action::GetMember).unwrap();
+            w.write_action(&Action::SetMember).unwrap();
+            w.write_push(&[s("_root")]).unwrap();
+            w.write_action(&Action::GetVariable).unwrap();
+            w.write_push(&[s("loaded_h"), s("_root")]).unwrap();
+            w.write_action(&Action::GetVariable).unwrap();
+            w.write_push(&[s("holder")]).unwrap();
+            w.write_action(&Action::GetMember).unwrap();
+            w.write_push(&[s("_height")]).unwrap();
+            w.write_action(&Action::GetMember).unwrap();
+            w.write_action(&Action::SetMember).unwrap();
+        });
+
+        let swf = build_swf(100, 100, &[Tag::DoAction(&root_script), Tag::ShowFrame]);
+        let movie =
+            SwfMovieData::from_data(&swf, "file:///sync.swf".to_string(), None, None).unwrap();
+        let player = PlayerBuilder::new()
+            .with_movie(movie)
+            .with_ui(SyncUi {
+                inner: NullUiBackend::new(),
+                child_swf,
+            })
+            .with_autoplay(true)
+            .build();
+        let mut p = player.lock().unwrap();
+        p.preload(&mut ExecutionLimit::none());
+        p.run_frame();
+
+        let (w, h) = p.mutate_with_update_context(|ctx| {
+            let root = ctx.stage.root_clip().unwrap();
+            let obj = root.object1().unwrap();
+            let mut act = Activation::from_nothing(ctx, ActivationIdentifier::root("[test]"), root);
+            let w = obj
+                .get(AvmString::new_ascii_static(act.gc(), b"loaded_w"), &mut act)
+                .unwrap()
+                .coerce_to_f64(&mut act)
+                .unwrap();
+            let h = obj
+                .get(AvmString::new_ascii_static(act.gc(), b"loaded_h"), &mut act)
+                .unwrap()
+                .coerce_to_f64(&mut act)
+                .unwrap();
+            (w, h)
+        });
+        assert_eq!((w, h), (32.0, 24.0));
+    }
+
+    #[test]
+    fn edit_text_auto_size_vertical_align_and_multiline_caret_movement() {
+        let player = PlayerBuilder::new()
+            .with_movie(SwfMovieData::empty(8, None))
+            .with_autoplay(true)
+            .build();
+        let mut p = player.lock().unwrap();
+        p.preload(&mut ExecutionLimit::none());
+        p.run_frame();
+
+        p.mutate_with_update_context(|ctx| {
+            let movie = *ctx.root_swf;
+            let tf = EditText::new(ctx, movie, 0.0, 0.0, 60.0, 40.0);
+            tf.set_multiline(true, ctx);
+            tf.set_editable(true);
+            tf.set_selectable(true);
+            tf.set_text(crate::string::WStr::from_units(b"aaaa\rbbbb\rcccc"), ctx);
+
+            // Start on line 0 at index 2 ("aa|aa"), move down -> line 1, down -> line 2, down -> end.
+            tf.set_selection(Some(TextSelection::for_position(2)));
+            tf.text_control_input(TextControlCode::MoveDown, ctx);
+            let line1_pos = tf.selection().unwrap().to();
+            assert!((5..=9).contains(&line1_pos), "expected line 1, got {line1_pos}");
+
+            tf.text_control_input(TextControlCode::MoveDown, ctx);
+            let line2_pos = tf.selection().unwrap().to();
+            assert!((10..=14).contains(&line2_pos), "expected line 2, got {line2_pos}");
+
+            tf.text_control_input(TextControlCode::MoveDown, ctx);
+            assert_eq!(tf.selection().unwrap().to(), 14);
+
+            // MoveUp from last line returns to line 1; SelectUp extends selection from anchor.
+            tf.text_control_input(TextControlCode::MoveUp, ctx);
+            let back_line1 = tf.selection().unwrap().to();
+            assert!((5..=9).contains(&back_line1), "expected line 1, got {back_line1}");
+
+            tf.text_control_input(TextControlCode::SelectUp, ctx);
+            let sel = tf.selection().unwrap();
+            assert_eq!(sel.from(), back_line1);
+            assert!(sel.to() < 5, "expected line 0, got {}", sel.to());
+
+            // Scaleform textAutoSize + verticalAlign getters/setters & layout scaling.
+            let single = EditText::new(ctx, movie, 0.0, 0.0, 40.0, 30.0);
+            single.set_text(
+                crate::string::WStr::from_units(b"Very long label text that overflows"),
+                ctx,
+            );
+            let unscaled_w = single.measure_text(ctx).0;
+            single.set_text_auto_size(TextAutoSize::Shrink, ctx);
+            single.set_vertical_align(VerticalAlign::Center, ctx);
+            assert_eq!(single.text_auto_size(), TextAutoSize::Shrink);
+            assert_eq!(single.vertical_align(), VerticalAlign::Center);
+            let shrunk_w = single.measure_text(ctx).0;
+            assert!(
+                shrunk_w <= unscaled_w,
+                "textAutoSize='shrink' should shrink or preserve width ({shrunk_w:?} vs {unscaled_w:?})"
+            );
+        });
+    }
+}

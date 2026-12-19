@@ -494,13 +494,18 @@ impl<'gc> Library<'gc> {
         if let Some(&cached) = self.html_images.get(url) {
             return Some(cached);
         }
+        if let Some(bound) = self.url_bitmap(url) {
+            let (width, height) = bound
+                .0
+                .size()
+                .or_else(|| ui.load_html_image(url).map(|b| (b.width(), b.height())))?;
+            let character = Gc::new(mc, BitmapCharacter::from_handle(width, height, bound.clone()));
+            self.html_images.insert(url.to_owned(), character);
+            return Some(character);
+        }
         let bitmap = ui.load_html_image(url)?;
         let (width, height) = (bitmap.width(), bitmap.height());
-        let handle = if let Some(bound) = self.url_bitmap(url) {
-            bound.clone()
-        } else {
-            renderer.register_bitmap(bitmap).ok()?
-        };
+        let handle = renderer.register_bitmap(bitmap).ok()?;
         let character = Gc::new(mc, BitmapCharacter::from_handle(width, height, handle));
         self.html_images.insert(url.to_owned(), character);
         Some(character)
@@ -932,5 +937,128 @@ mod tests {
             Some(&handle)
         );
         assert_eq!(library.url_bitmap("img://portrait_a1"), None);
+    }
+
+    #[test]
+    fn html_image_cache_loads_once_and_invalidates_on_url_bitmap_override() {
+        use crate::backend::ui::{
+            DialogResultFuture, FileFilter, FontDefinition, FullscreenError, LanguageIdentifier,
+            MouseCursor, MultiDialogResultFuture, NullUiBackend,
+        };
+        use crate::font::FontQuery;
+        use std::cell::Cell;
+        use url::Url;
+
+        struct TestUi {
+            inner: NullUiBackend,
+            loads: Cell<usize>,
+        }
+        impl UiBackend for TestUi {
+            fn mouse_visible(&self) -> bool {
+                self.inner.mouse_visible()
+            }
+            fn set_mouse_visible(&mut self, v: bool) {
+                self.inner.set_mouse_visible(v);
+            }
+            fn set_mouse_cursor(&mut self, c: MouseCursor) {
+                self.inner.set_mouse_cursor(c);
+            }
+            fn clipboard_content(&mut self) -> String {
+                self.inner.clipboard_content()
+            }
+            fn set_clipboard_content(&mut self, c: String) {
+                self.inner.set_clipboard_content(c);
+            }
+            fn set_fullscreen(&mut self, f: bool) -> Result<(), FullscreenError> {
+                self.inner.set_fullscreen(f)
+            }
+            fn display_root_movie_download_failed_message(&self, i: bool, e: String) {
+                self.inner.display_root_movie_download_failed_message(i, e);
+            }
+            fn message(&self, m: &str) {
+                self.inner.message(m);
+            }
+            fn open_virtual_keyboard(&self) {
+                self.inner.open_virtual_keyboard();
+            }
+            fn close_virtual_keyboard(&self) {
+                self.inner.close_virtual_keyboard();
+            }
+            fn language(&self) -> LanguageIdentifier {
+                self.inner.language()
+            }
+            fn display_unsupported_video(&self, u: Url) {
+                self.inner.display_unsupported_video(u);
+            }
+            fn load_device_font(&self, q: &FontQuery, r: &mut dyn FnMut(FontDefinition)) {
+                self.inner.load_device_font(q, r);
+            }
+            fn sort_device_fonts(
+                &self,
+                q: &FontQuery,
+                r: &mut dyn FnMut(FontDefinition),
+            ) -> Vec<FontQuery> {
+                self.inner.sort_device_fonts(q, r)
+            }
+            fn display_file_open_dialog(&mut self, f: Vec<FileFilter>) -> Option<DialogResultFuture> {
+                self.inner.display_file_open_dialog(f)
+            }
+            fn display_file_open_dialog_multiple(
+                &mut self,
+                f: Vec<FileFilter>,
+            ) -> Option<MultiDialogResultFuture> {
+                self.inner.display_file_open_dialog_multiple(f)
+            }
+            fn display_file_save_dialog(
+                &mut self,
+                n: String,
+                t: String,
+            ) -> Option<DialogResultFuture> {
+                self.inner.display_file_save_dialog(n, t)
+            }
+            fn close_file_dialog(&mut self) {
+                self.inner.close_file_dialog();
+            }
+            fn load_html_image(&self, url: &str) -> Option<Bitmap<'static>> {
+                self.loads.set(self.loads.get() + 1);
+                (url == "img://icon.dds")
+                    .then(|| Bitmap::new(4, 4, BitmapFormat::Rgba, vec![255; 64]))
+            }
+        }
+
+        let mut arena: gc_arena::Arena<gc_arena::Rootable![Library<'_>]> =
+            gc_arena::Arena::new(|_| Library::empty());
+        let mut renderer = NullRenderer::new(ViewportDimensions {
+            width: 1,
+            height: 1,
+            scale_factor: 1.0,
+        });
+        let ui = TestUi {
+            inner: NullUiBackend::new(),
+            loads: Cell::new(0),
+        };
+        let live = renderer
+            .register_bitmap(Bitmap::new(8, 8, BitmapFormat::Rgba, vec![128; 256]))
+            .unwrap();
+
+        arena.mutate_root(|mc, lib| {
+            let b1 = lib
+                .get_or_load_html_image("img://icon.dds", &ui, &mut renderer, mc)
+                .expect("should load img://");
+            assert_eq!(b1.compressed().size().width, 4);
+            let b2 = lib
+                .get_or_load_html_image("img://icon.dds", &ui, &mut renderer, mc)
+                .expect("should return cached");
+            assert_eq!(b2.compressed().size().width, 4);
+            assert_eq!(ui.loads.get(), 1, "cached lookup must not re-invoke UiBackend");
+
+            // Binding a live URL bitmap invalidates the HTML image cache for that URL path.
+            lib.set_url_bitmap("img://icon.dds", live.clone());
+            let b3 = lib
+                .get_or_load_html_image("img://icon.dds?Width=16", &ui, &mut renderer, mc)
+                .expect("should resolve live url_bitmap");
+            assert_eq!(b3.compressed().size().width, 8);
+            assert_eq!(ui.loads.get(), 1, "live url_bitmap bypasses load_html_image");
+        });
     }
 }

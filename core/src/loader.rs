@@ -341,6 +341,19 @@ impl<'gc> LoadManager<'gc> {
             && !mc.movie().is_action_script_3()
         {
             mc.avm1_unload(context);
+            if let Some(clip_object) = mc.object1()
+                && mc.swf_version() > 0
+            {
+                let mut activation = Activation::from_nothing(
+                    context,
+                    ActivationIdentifier::root("unknown"),
+                    target_clip,
+                );
+                for key in clip_object.get_keys(&mut activation, true) {
+                    clip_object.delete(&mut activation, key);
+                }
+            }
+            mc.set_avm1_removed(false);
         }
 
         let loader = MovieLoader {
@@ -359,6 +372,21 @@ impl<'gc> LoadManager<'gc> {
         {
             tracing::warn!("Synchronous movie load failed for {url:?}: {err:?}");
             return true;
+        }
+        if matches!(
+            context.load_manager.get_loader(handle),
+            Some(MovieLoader {
+                loader_status: LoaderStatus::Parsing,
+                ..
+            })
+        ) {
+            let _ = MovieLoader::preload_tick(
+                handle,
+                context,
+                &mut ExecutionLimit::none(),
+                200,
+                false,
+            );
         }
         if let Some(mc) = target_clip.as_movie_clip() {
             mc.base().set_skip_next_enter_frame(false);
