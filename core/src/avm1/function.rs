@@ -348,9 +348,9 @@ impl<'gc> Avm1Function<'gc> {
             Cow::Borrowed("[Anonymous]")
         };
 
-        let is_this_inherited = self
-            .flags
-            .intersects(FunctionFlags::PRELOAD_THIS | FunctionFlags::SUPPRESS_THIS);
+        // Scaleform GFx (`GASFunctionObject.cpp:515-529`) adds local `this` whenever
+        // `SUPPRESS_THIS` is clear, even if `PRELOAD_THIS` also loads register 1.
+        let is_this_inherited = self.flags.contains(FunctionFlags::SUPPRESS_THIS);
         let local_this = if is_this_inherited {
             activation.this_cell()
         } else {

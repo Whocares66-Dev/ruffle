@@ -4026,4 +4026,104 @@ mod scaleform_parity_tests {
             );
         });
     }
+
+    #[test]
+    fn call_method_with_undefined_name_preserves_caller_this() {
+        use swf::avm1::types::{Action, DefineFunction2, FunctionFlags, Value as AvmValue};
+
+        // Mirrors Scaleform GFx `GFxAction.cpp` opcode 0x52 (`var f = helper; f();` inside a method):
+        //   var helper = function() { this.seen = 42; };
+        //   _root.box = {};
+        //   _root.box.init = function() { (helper)(); }; // ActionCallMethod(object=helper, name=undefined)
+        //   _root.box.init();
+        let s = |t: &'static str| AvmValue::Str(SwfStr::from_utf8_str(t));
+        let helper_body = compile_script(|w| {
+            // PreloadThis puts `this` in register 1.
+            w.write_push(&[AvmValue::Register(1), s("seen"), AvmValue::Int(42)])
+                .unwrap();
+            w.write_action(&Action::SetMember).unwrap();
+        });
+        let init_body = compile_script(|w| {
+            // Call `helper` via CallMethod with `method_name = undefined` (0 args).
+            w.write_push(&[AvmValue::Int(0), s("helper")]).unwrap();
+            w.write_action(&Action::GetVariable).unwrap();
+            w.write_push(&[AvmValue::Undefined]).unwrap();
+            w.write_action(&Action::CallMethod).unwrap();
+            w.write_action(&Action::Pop).unwrap();
+        });
+        let root_script = compile_script(|w| {
+            // helper = function() { this.seen = 42; }
+            w.write_push(&[s("helper")]).unwrap();
+            w.write_action(&Action::DefineFunction2(DefineFunction2 {
+                name: SwfStr::from_utf8_str(""),
+                params: vec![],
+                register_count: 2,
+                flags: FunctionFlags::PRELOAD_THIS,
+                actions: &helper_body,
+            }))
+            .unwrap();
+            w.write_action(&Action::SetVariable).unwrap();
+
+            // _root.box = {}
+            w.write_push(&[s("_root")]).unwrap();
+            w.write_action(&Action::GetVariable).unwrap();
+            w.write_push(&[s("box"), AvmValue::Int(0)]).unwrap();
+            w.write_action(&Action::InitObject).unwrap();
+            w.write_action(&Action::SetMember).unwrap();
+
+            // _root.box.init = function() { CallMethod(helper, undefined); }
+            w.write_push(&[s("_root")]).unwrap();
+            w.write_action(&Action::GetVariable).unwrap();
+            w.write_push(&[s("box")]).unwrap();
+            w.write_action(&Action::GetMember).unwrap();
+            w.write_push(&[s("init")]).unwrap();
+            w.write_action(&Action::DefineFunction2(DefineFunction2 {
+                name: SwfStr::from_utf8_str(""),
+                params: vec![],
+                register_count: 2,
+                flags: FunctionFlags::PRELOAD_THIS,
+                actions: &init_body,
+            }))
+            .unwrap();
+            w.write_action(&Action::SetMember).unwrap();
+
+            // _root.box.init()
+            w.write_push(&[AvmValue::Int(0), s("_root")]).unwrap();
+            w.write_action(&Action::GetVariable).unwrap();
+            w.write_push(&[s("box")]).unwrap();
+            w.write_action(&Action::GetMember).unwrap();
+            w.write_push(&[s("init")]).unwrap();
+            w.write_action(&Action::CallMethod).unwrap();
+            w.write_action(&Action::Pop).unwrap();
+        });
+
+        let swf = build_swf(100, 100, &[Tag::DoAction(&root_script), Tag::ShowFrame]);
+        let movie =
+            SwfMovieData::from_data(&swf, "file:///call_method_this.swf".to_string(), None, None)
+                .unwrap();
+        let player = PlayerBuilder::new()
+            .with_movie(movie)
+            .with_autoplay(true)
+            .build();
+        let mut p = player.lock().unwrap();
+        p.preload(&mut ExecutionLimit::none());
+        p.run_frame();
+
+        let seen = p.mutate_with_update_context(|ctx| {
+            let root = ctx.stage.root_clip().unwrap();
+            let obj = root.object1().unwrap();
+            let mut act = Activation::from_nothing(ctx, ActivationIdentifier::root("[test]"), root);
+            let box_obj = obj
+                .get(AvmString::new_ascii_static(act.gc(), b"box"), &mut act)
+                .unwrap()
+                .coerce_to_object_or_bare(&mut act)
+                .unwrap();
+            box_obj
+                .get(AvmString::new_ascii_static(act.gc(), b"seen"), &mut act)
+                .unwrap()
+                .coerce_to_f64(&mut act)
+                .unwrap()
+        });
+        assert_eq!(seen, 42.0);
+    }
 }

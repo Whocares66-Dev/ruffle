@@ -898,8 +898,12 @@ impl<'a, 'gc> Activation<'a, 'gc> {
         };
 
         let result = if method_name.is_empty() {
-            // Undefined/empty method name; call `this` as a function.
-            object.call("[Anonymous]", self, Value::Undefined, &args)?
+            // Undefined/empty method name; call `object` as a function.
+            // Scaleform GFx (`GFxAction.cpp`, opcode 0x52) binds `this` to the caller's `this`
+            // (`env->GetVariable(GASBuiltin_this, ...)`), while `SuperObject::call` keeps
+            // its own `self.this()`.
+            let this = self.this_cell();
+            object.call("[Anonymous]", self, this, &args)?
         } else {
             // Call `this[method_name]`.
             object.call_method(method_name, &args, self, ExecutionReason::FunctionCall)?
