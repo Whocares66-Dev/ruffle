@@ -1192,6 +1192,7 @@ impl Player {
     ///    second wave of event processing.
     fn handle_input_event(&mut self, event: PlayerEvent) -> bool {
         let mut player_event_handled = false;
+        let mut wheel_edit_text_before: Option<(usize, usize)> = None;
         let prev_mouse_buttons = self.input.get_mouse_down_buttons();
         let Some(event) = self.input.process_event(event) else {
             return false;
@@ -1304,15 +1305,25 @@ impl Player {
                 ),
                 InputEvent::MouseWheel { delta } => {
                     let delta = Value::from(delta.lines());
-                    let target = crate::display_object::scaleform_top_most_entity(
+                    let top = crate::display_object::scaleform_top_most_entity(
                         context,
                         *context.mouse_position,
                         true,
-                    )
-                    .map(|e| {
-                        Value::String(AvmString::new(context.gc(), e.as_displayobject().path()))
-                    })
-                    .unwrap_or(Value::Null);
+                    );
+                    if let Some(et) = top.and_then(|e| e.as_displayobject().as_edit_text())
+                        && et.is_multiline()
+                        && !et.is_selectable()
+                        && et.is_mouse_wheel_enabled()
+                        && et.maxscroll() > 1
+                    {
+                        wheel_edit_text_before =
+                            Some((et.as_displayobject().as_ptr() as usize, et.scroll()));
+                    }
+                    let target = top
+                        .map(|e| {
+                            Value::String(AvmString::new(context.gc(), e.as_displayobject().path()))
+                        })
+                        .unwrap_or(Value::Null);
                     (
                         None,
                         Some((
@@ -1476,6 +1487,7 @@ impl Player {
         }
 
         if let InputEvent::MouseWheel { delta } = &event {
+            let mut wheel_scrolled = false;
             self.mutate_with_update_context(|context| {
                 let target = if let Some(over_object) = context.mouse_data.hovered {
                     if over_object.as_displayobject().movie().is_action_script_3()
@@ -1488,16 +1500,42 @@ impl Player {
                 } else {
                     Some(context.stage.into())
                 };
+                let clip_event = ClipEvent::MouseWheel { delta: *delta };
                 if let Some(target) = target {
-                    let event = ClipEvent::MouseWheel { delta: *delta };
-                    if target.event_dispatch_to_avm2(context, event) == ClipEventResult::Handled {
+                    if target.event_dispatch_to_avm2(context, clip_event)
+                        == ClipEventResult::Handled
+                    {
                         player_event_handled = true;
                     }
-                    if target.handle_clip_event(context, event) == ClipEventResult::Handled {
+                    if target.handle_clip_event(context, clip_event) == ClipEventResult::Handled {
                         player_event_handled = true;
                     }
                 }
+                // Scroll overflowing non-selectable (`NO_SELECT`) multiline `EditText` fields
+                // under the pointer when neither `Mouse.onMouseWheel` nor the hovered interactive
+                // target already handled the wheel event (avoids double-scrolling on movies with
+                // custom `onMouseWheel` handlers or when hovering an `<a>` link inside the field).
+                if !player_event_handled
+                    && let Some((prev_ptr, prev_scroll)) = wheel_edit_text_before
+                    && let Some(top) = crate::display_object::scaleform_top_most_entity(
+                        context,
+                        *context.mouse_position,
+                        true,
+                    )
+                    && let Some(et) = top.as_displayobject().as_edit_text()
+                    && et.as_displayobject().as_ptr() as usize == prev_ptr
+                    && !et.as_displayobject().avm1_removed()
+                    && et.scroll() == prev_scroll
+                    && et.handle_clip_event(context, clip_event) == ClipEventResult::Handled
+                {
+                    player_event_handled = true;
+                    wheel_scrolled = true;
+                    Self::run_actions(context);
+                }
             });
+            if wheel_scrolled {
+                self.needs_render = true;
+            }
         }
 
         if let InputEvent::MouseLeave = event
@@ -4237,5 +4275,153 @@ mod scaleform_parity_tests {
             assert_eq!(section.width(), 60.0);
             assert_eq!(section.height(), 100.0);
         });
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_non_selectable_overflowing_edit_text() {
+        use crate::events::MouseWheelDelta;
+        use swf::{EditText, Font2, FontFlag, FontLayout, Glyph, Language};
+
+        let glyphs: Vec<Glyph> = (32u16..=126)
+            .map(|code| Glyph {
+                shape_records: Vec::new(),
+                code,
+                advance: 600,
+                bounds: Some(Rectangle::default()),
+            })
+            .collect();
+        let font = Tag::DefineFont2(Box::new(Font2 {
+            version: 2,
+            id: 1,
+            name: SwfStr::from_utf8_str("TestFont"),
+            language: Language::Latin,
+            layout: Some(FontLayout {
+                ascent: 800,
+                descent: 200,
+                leading: 100,
+                kerning: Vec::new(),
+            }),
+            glyphs,
+            flags: FontFlag::HAS_LAYOUT | FontFlag::HAS_WIDE_OFFSETS | FontFlag::HAS_WIDE_CODES,
+        }));
+
+        let mut html = String::from(r#"<font face="TestFont" size="12">"#);
+        for i in 1..=14 {
+            html.push_str(&format!("Line {i}<br>"));
+        }
+        html.push_str(r#"<a href="test:bottom">Bottom link</a></font>"#);
+
+        let et = Tag::DefineEditText(Box::new(
+            EditText::new()
+                .with_id(2)
+                .with_bounds(Rectangle {
+                    x_min: Twips::from_pixels(10.0),
+                    x_max: Twips::from_pixels(150.0),
+                    y_min: Twips::from_pixels(10.0),
+                    y_max: Twips::from_pixels(70.0),
+                })
+                .with_font_id(1, Twips::from_pixels(12.0))
+                .with_initial_text(Some(SwfStr::from_utf8_str(&html)))
+                .with_is_word_wrap(true)
+                .with_is_multiline(true)
+                .with_is_read_only(true)
+                .with_is_selectable(false)
+                .with_is_html(true)
+                .with_use_outlines(true),
+        ));
+
+        let swf = build_swf(
+            200,
+            200,
+            &[font, et, place(2, 1, Some("desc")), Tag::ShowFrame],
+        );
+        let movie =
+            SwfMovieData::from_data(&swf, "file:///wheel_no_select.swf".to_string(), None, None)
+                .unwrap();
+        let player = PlayerBuilder::new()
+            .with_movie(movie)
+            .with_viewport_dimensions(200, 200, 1.0)
+            .with_autoplay(true)
+            .build();
+        let mut p = player.lock().unwrap();
+        p.preload(&mut ExecutionLimit::none());
+        p.run_frame();
+
+        let scroll_and_max = |p: &mut Player| -> (usize, usize, bool) {
+            p.mutate_with_update_context(|ctx| {
+                let root = ctx.stage.root_clip().unwrap();
+                let desc = root
+                    .as_container()
+                    .unwrap()
+                    .child_by_name(WStr::from_units(b"desc"), false)
+                    .unwrap()
+                    .as_edit_text()
+                    .unwrap();
+                (desc.scroll(), desc.maxscroll(), desc.is_selectable())
+            })
+        };
+
+        let (s, maxscroll, selectable) = scroll_and_max(&mut p);
+        assert_eq!(s, 1);
+        assert!(
+            maxscroll >= 8,
+            "expected overflowing field, got {maxscroll}"
+        );
+        assert!(!selectable, "field must remain NO_SELECT");
+
+        // Outside the field: wheel does not scroll.
+        p.handle_event(PlayerEvent::MouseMove { x: 2.0, y: 2.0 });
+        p.handle_event(PlayerEvent::MouseWheel {
+            delta: MouseWheelDelta::Lines(-3.0),
+        });
+        assert_eq!(scroll_and_max(&mut p).0, 1);
+
+        // Inside the field (plain text): wheel down advances 3 lines.
+        p.handle_event(PlayerEvent::MouseMove { x: 40.0, y: 30.0 });
+        p.handle_event(PlayerEvent::MouseWheel {
+            delta: MouseWheelDelta::Lines(-3.0),
+        });
+        assert_eq!(scroll_and_max(&mut p).0, 4);
+
+        // Scroll to bottom and verify clamping.
+        p.handle_event(PlayerEvent::MouseWheel {
+            delta: MouseWheelDelta::Lines(-100.0),
+        });
+        assert_eq!(scroll_and_max(&mut p).0, maxscroll);
+
+        // Hover over the bottom `<a>` link (picked by mouse_pick_avm1) and scroll up 2 lines:
+        // must scroll by 2, not 4 (no double-scroll).
+        let link_y = p.mutate_with_update_context(|ctx| {
+            let root = ctx.stage.root_clip().unwrap();
+            let desc = root
+                .as_container()
+                .unwrap()
+                .child_by_name(WStr::from_units(b"desc"), false)
+                .unwrap()
+                .as_edit_text()
+                .unwrap();
+            (12..=68)
+                .step_by(2)
+                .find(|&y| {
+                    let pt = Point::from_pixels(30.0, f64::from(y));
+                    desc.is_link_at(pt)
+                })
+                .expect("bottom link must be reachable when scrolled to maxscroll")
+        });
+        p.handle_event(PlayerEvent::MouseMove {
+            x: 30.0,
+            y: f64::from(link_y),
+        });
+        p.handle_event(PlayerEvent::MouseWheel {
+            delta: MouseWheelDelta::Lines(2.0),
+        });
+        assert_eq!(scroll_and_max(&mut p).0, maxscroll - 2);
+
+        // Scroll back to top and verify clamping to 1.
+        p.handle_event(PlayerEvent::MouseMove { x: 40.0, y: 30.0 });
+        p.handle_event(PlayerEvent::MouseWheel {
+            delta: MouseWheelDelta::Lines(100.0),
+        });
+        assert_eq!(scroll_and_max(&mut p).0, 1);
     }
 }
