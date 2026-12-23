@@ -3548,9 +3548,10 @@ mod scaleform_parity_tests {
         DialogResultFuture, FileFilter, FontDefinition, FullscreenError, LanguageIdentifier,
         MouseCursor, MultiDialogResultFuture, NullUiBackend,
     };
-    use crate::display_object::{TextAutoSize, TextSelection, VerticalAlign};
+    use crate::display_object::{BoundsMode, TextAutoSize, TextSelection, VerticalAlign};
     use crate::events::TextControlCode;
     use crate::font::FontQuery;
+    use crate::string::WStr;
     use std::cell::Cell;
     use swf::avm1::types::{Action, GetUrl, Value as AvmValue};
     use swf::{
@@ -4125,5 +4126,116 @@ mod scaleform_parity_tests {
                 .unwrap()
         });
         assert_eq!(seen, 42.0);
+    }
+
+    #[test]
+    fn movie_clip_bounds_skip_invisible_children() {
+        // Mirrors Scaleform GFx `GFxSprite::GetBounds` (`0x0096A660`), where collapsible UI lists
+        // (such as DAO's codex categories in `journal.gfx`) hide child clips via `_visible = false`
+        // and read the container's `_height` / `_width` / `getBounds()` to reflow siblings.
+        let mut body_place = PlaceObject {
+            version: 2,
+            action: PlaceObjectAction::Place(4),
+            depth: 2,
+            matrix: Some(swf::Matrix {
+                tx: Twips::ZERO,
+                ty: Twips::from_pixels_i32(20),
+                ..Default::default()
+            }),
+            color_transform: None,
+            ratio: None,
+            name: Some(SwfStr::from_utf8_str("body")),
+            clip_depth: None,
+            class_name: None,
+            filters: None,
+            background_color: None,
+            blend_mode: None,
+            clip_actions: None,
+            has_image: false,
+            is_bitmap_cached: None,
+            is_visible: None,
+            amf_data: None,
+        };
+        body_place.matrix.as_mut().unwrap().a = swf::Fixed16::ONE;
+        body_place.matrix.as_mut().unwrap().d = swf::Fixed16::ONE;
+
+        let swf = build_swf(
+            200,
+            200,
+            &[
+                rect_shape(1, 40, 20),
+                rect_shape(2, 60, 80),
+                // Header clip (id 3): 40x20
+                Tag::DefineSprite(Sprite {
+                    id: 3,
+                    num_frames: 1,
+                    tags: vec![place(1, 1, None), Tag::ShowFrame],
+                }),
+                // Body clip (id 4): 60x80
+                Tag::DefineSprite(Sprite {
+                    id: 4,
+                    num_frames: 1,
+                    tags: vec![place(2, 1, None), Tag::ShowFrame],
+                }),
+                // Section clip (id 5): header at y=0, body at y=20
+                Tag::DefineSprite(Sprite {
+                    id: 5,
+                    num_frames: 1,
+                    tags: vec![
+                        place(3, 1, Some("header")),
+                        Tag::PlaceObject(Box::new(body_place)),
+                        Tag::ShowFrame,
+                    ],
+                }),
+                place(5, 1, Some("section")),
+                Tag::ShowFrame,
+            ],
+        );
+
+        let movie =
+            SwfMovieData::from_data(&swf, "file:///visible_bounds.swf".to_string(), None, None)
+                .unwrap();
+        let player = PlayerBuilder::new()
+            .with_movie(movie)
+            .with_autoplay(true)
+            .build();
+        let mut p = player.lock().unwrap();
+        p.preload(&mut ExecutionLimit::none());
+        p.run_frame();
+
+        p.mutate_with_update_context(|ctx| {
+            let root = ctx.stage.root_clip().unwrap();
+            let section = root
+                .as_container()
+                .unwrap()
+                .child_by_name(WStr::from_units(b"section"), false)
+                .unwrap();
+            let body = section
+                .as_container()
+                .unwrap()
+                .child_by_name(WStr::from_units(b"body"), false)
+                .unwrap();
+
+            // Both children visible: union is 60x100.
+            assert_eq!(section.width(), 60.0);
+            assert_eq!(section.height(), 100.0);
+            assert_eq!(section.bounds(BoundsMode::Script).y_max.to_pixels(), 100.0);
+
+            // Hiding `body` excludes it from `section`'s script bounds, while `body` itself still
+            // reports its own visible children's dimensions and Engine bounds remain unchanged.
+            body.set_visible(ctx, false);
+            assert_eq!(section.width(), 40.0);
+            assert_eq!(section.height(), 20.0);
+            assert_eq!(section.bounds(BoundsMode::Script).x_max.to_pixels(), 40.0);
+            assert_eq!(section.bounds(BoundsMode::Script).y_max.to_pixels(), 20.0);
+            assert_eq!(body.width(), 60.0);
+            assert_eq!(body.height(), 80.0);
+            assert_eq!(section.bounds(BoundsMode::Engine).y_max.to_pixels(), 100.0);
+
+            // Re-showing `body` restores full dimensions.
+            body.set_visible(ctx, true);
+            assert_eq!(section.width(), 60.0);
+            assert_eq!(section.height(), 100.0);
+        });
     }
 }

@@ -1651,7 +1651,14 @@ pub trait TDisplayObject<'gc>:
         let mut bounds = *matrix * self.self_bounds(mode);
 
         if let Some(ctr) = self.as_container() {
+            // Scaleform GFx `GFxSprite::GetBounds` (`0x0096A660`) skips invisible children when
+            // computing script bounds (`_width`, `_height`, `getBounds`, `hitTest`, `pixelBounds`).
+            let skip_invisible = matches!(mode, BoundsMode::Script)
+                && matches!(ctr, DisplayObjectContainer::MovieClip(_));
             for child in ctr.iter_render_list() {
+                if skip_invisible && !child.visible() {
+                    continue;
+                }
                 let matrix = *matrix * child.base().matrix();
                 bounds = bounds.union(&child.bounds_with_transform(&matrix, mode));
             }
