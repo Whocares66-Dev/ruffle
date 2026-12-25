@@ -800,6 +800,14 @@ impl<'gc> Library<'gc> {
         self.global_fonts.register(font);
     }
 
+    pub fn register_global_font_with_descriptor(
+        &mut self,
+        font: Font<'gc>,
+        descriptor: &FontDescriptor,
+    ) {
+        self.global_fonts.register_with_descriptor(font, descriptor);
+    }
+
     /// Get the AVM2 class registry.
     pub fn avm2_class_registry(&self) -> &Avm2ClassRegistry<'gc> {
         &self.avm2_class_registry
